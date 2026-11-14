@@ -1,0 +1,288 @@
+# -*- coding: utf-8 -*-
+"""Pydantic schemas."""
+import json
+import re
+from typing import Any, Optional
+
+from pydantic import BaseModel, field_validator
+
+
+def _parse_pos(v: Any) -> list:
+    if isinstance(v, list):
+        return v
+    if isinstance(v, str):
+        try:
+            parsed = json.loads(v)
+            if isinstance(parsed, list):
+                return parsed
+        except (json.JSONDecodeError, TypeError):
+            pass
+    return []
+
+
+class RootPart(BaseModel):
+    type: str = "root"
+    text: str = ""
+    meaning: str = ""
+
+
+class RootsData(BaseModel):
+    parts: list[RootPart] = []
+    explanation: str = ""
+    kin: list[str] = []
+    source: str = ""
+
+
+def _parse_roots_data(v: Any) -> dict:
+    if isinstance(v, RootsData):
+        return v.model_dump()
+    if isinstance(v, dict):
+        data = dict(v)
+    elif isinstance(v, str) and v.strip():
+        try:
+            data = json.loads(v)
+        except (json.JSONDecodeError, TypeError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+    else:
+        return {}
+    if not isinstance(data.get("parts"), list):
+        data["parts"] = []
+    data["parts"] = [
+        {
+            "type": str(item.get("type") or "root"),
+            "text": str(item.get("text") or ""),
+            "meaning": str(item.get("meaning") or ""),
+        }
+        for item in data["parts"]
+        if isinstance(item, dict) and str(item.get("text") or "").strip()
+    ]
+    data["explanation"] = str(data.get("explanation") or "")
+    data["source"] = str(data.get("source") or "")
+    kin = data.get("kin")
+    if isinstance(kin, str):
+        data["kin"] = [x for x in re.split(r"[,，;；\s]+", kin) if x]
+    elif not isinstance(kin, list):
+        data["kin"] = []
+    else:
+        data["kin"] = [str(item).strip() for item in kin if str(item).strip()]
+    return data
+
+
+class WordBase(BaseModel):
+    list_no: int
+    word: str
+    ipa: str = ""
+    pos: list[str] = []
+    cn: str = ""
+    roots: str = ""
+    roots_data: RootsData = RootsData()
+    kin: str = ""
+    example_en: str = ""
+    example_zh: str = ""
+    example_hw: str = ""
+
+    @field_validator("pos", mode="before")
+    @classmethod
+    def parse_pos(cls, v):
+        return _parse_pos(v)
+
+    @field_validator("roots_data", mode="before")
+    @classmethod
+    def parse_roots(cls, v):
+        return _parse_roots_data(v)
+
+
+class WordCreate(WordBase):
+    pass
+
+
+class WordUpsert(BaseModel):
+    """Word payload for the admin page (list_no/seq are managed by the server)."""
+    word: str
+    ipa: str = ""
+    pos: list[str] = []
+    cn: str = ""
+    roots: str = ""
+    roots_data: Optional[RootsData] = None
+    kin: str = ""
+    example_en: str = ""
+    example_zh: str = ""
+    example_hw: str = ""
+
+    @field_validator("pos", mode="before")
+    @classmethod
+    def parse_pos(cls, v):
+        return _parse_pos(v)
+
+    @field_validator("roots_data", mode="before")
+    @classmethod
+    def parse_roots(cls, v):
+        if v is None:
+            return None
+        return _parse_roots_data(v)
+
+
+class WordOut(WordBase):
+    id: int
+    seq: int = 0
+    source: str = ""
+
+    class Config:
+        from_attributes = True
+
+
+class WordListResponse(BaseModel):
+    total: int
+    page: int
+    page_size: int
+    items: list[WordOut]
+
+
+class ListInfo(BaseModel):
+    list_no: int
+    count: int
+
+
+class SourceInfo(BaseModel):
+    source: str
+    count: int
+    list_no: int
+
+
+class BatchDeleteIn(BaseModel):
+    ids: list[int] = []
+
+
+class FillExamplesIn(BaseModel):
+    ids: list[int] = []
+    scope: str = "missing"  # missing | all
+    provider: str = "api"  # api | local
+    search: str = ""
+    sources: list[str] = []
+    letter: str = ""
+    limit: int = 20
+    after_id: int = 0
+
+
+class WordLookupIn(BaseModel):
+    word: str
+    provider: str = "api"  # api | local
+
+
+class WordLookupOut(BaseModel):
+    ipa: str = ""
+    pos: list[str] = []
+    cn: str = ""
+    roots: str = ""
+    kin: str = ""
+    example_en: str = ""
+    example_zh: str = ""
+    example_hw: str = ""
+
+
+class QuizQuestion(BaseModel):
+    id: str
+    type: str  # en2zh | zh2en
+    word: str
+    cn: str
+    stem: str
+    ipa: str
+    pos: str
+    options: list[str]
+    answer_idx: int
+    example: str = ""
+    example_zh: str = ""
+    roots: str = ""
+    roots_data: RootsData = RootsData()
+    kin: str = ""
+
+    @field_validator("roots_data", mode="before")
+    @classmethod
+    def parse_roots(cls, v):
+        return _parse_roots_data(v)
+
+
+class QuizRequest(BaseModel):
+    list_nos: list[int] = []  # empty means all
+    sources: list[str] = []  # empty means all source files
+    mode: str = "mix"  # mix | en2zh | zh2en
+    count: int = 20
+    exclude_familiar: bool = False
+    only_wrong: bool = False
+
+
+class MarkOut(BaseModel):
+    word_id: int
+    kind: str
+    word: str
+    ipa: str = ""
+    pos: list[str] = []
+    cn: str = ""
+    list_no: int = 0
+    seq: int = 0
+    source: str = ""
+    wrong_count: int = 0
+    created_at: str = ""
+    last_at: str = ""
+    roots: str = ""
+    roots_data: RootsData = RootsData()
+    kin: str = ""
+
+    @field_validator("pos", mode="before")
+    @classmethod
+    def parse_pos(cls, v):
+        return _parse_pos(v)
+
+    @field_validator("roots_data", mode="before")
+    @classmethod
+    def parse_roots(cls, v):
+        return _parse_roots_data(v)
+
+
+class MarkCounts(BaseModel):
+    familiar: int = 0
+    wrong: int = 0
+
+
+class ImportEntry(BaseModel):
+    seq: int = 0
+    word: str
+    ipa: str = ""
+    pos: list[str] = []
+    cn: str = ""
+    action: str = "insert"  # insert | overwrite | skip
+    existing_id: Optional[int] = None
+
+    @field_validator("pos", mode="before")
+    @classmethod
+    def parse_pos(cls, v):
+        return _parse_pos(v)
+
+
+class ImportCommit(BaseModel):
+    token: str
+    file_name: str
+    list_no: int
+    entries: list[ImportEntry]
+
+
+class RootsParseIn(BaseModel):
+    word: str
+    provider: str = "auto"  # auto | builtin | local
+
+
+class FillRootsIn(BaseModel):
+    scope: str = "missing"  # missing | all
+    limit: int = 5
+    after_id: int = 0
+    provider: str = "auto"
+    search: str = ""
+    sources: list[str] = []
+
+
+class RootsStatsOut(BaseModel):
+    total: int = 0
+    with_roots: int = 0
+    missing: int = 0

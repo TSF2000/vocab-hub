@@ -1,0 +1,546 @@
+# -*- coding: utf-8 -*-
+"""Database CRUD operations."""
+import json
+import re
+from datetime import datetime
+from typing import Optional
+
+from sqlalchemy.orm import Session
+from sqlalchemy import func, or_
+
+from .models import Word, WordMark
+
+
+def now_str() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def parse_pos(pos_str: str) -> list:
+    try:
+        return json.loads(pos_str) if pos_str else []
+    except (json.JSONDecodeError, TypeError):
+        return []
+
+
+def empty_roots_data() -> dict:
+    return {"parts": [], "explanation": "", "kin": [], "source": ""}
+
+
+def parse_roots_data(raw) -> dict:
+    if isinstance(raw, dict):
+        data = dict(raw)
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            data = json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            return empty_roots_data()
+        if not isinstance(data, dict):
+            return empty_roots_data()
+    else:
+        return empty_roots_data()
+
+    parts = [
+        part
+        for part in (data.get("parts") or [])
+        if isinstance(part, dict) and (part.get("text") or "").strip()
+    ]
+    kin = data.get("kin") or []
+    if isinstance(kin, str):
+        kin = [item for item in re.split(r"[,，;；\s]+", kin) if item]
+    elif not isinstance(kin, list):
+        kin = []
+    return {
+        "parts": parts,
+        "explanation": str(data.get("explanation") or ""),
+        "kin": [str(item).strip() for item in kin if str(item).strip()],
+        "source": str(data.get("source") or ""),
+    }
+
+
+def has_roots_data(word: Word) -> bool:
+    return bool(parse_roots_data(word.roots_data).get("parts"))
+
+
+def get_word(db: Session, word_id: int) -> Optional[Word]:
+    return db.query(Word).filter(Word.id == word_id).first()
+
+
+def get_word_by_list_and_word(db: Session, list_no: int, word: str) -> Optional[Word]:
+    return db.query(Word).filter(Word.list_no == list_no, Word.word == word).first()
+
+
+def list_words(
+    db: Session,
+    list_nos: Optional[list[int]] = None,
+    search: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 50,
+    dedup: bool = False,
+    letter: Optional[str] = None,
+    sources: Optional[list[str]] = None,
+    examples: Optional[str] = None,
+    exclude_familiar: bool = False,
+) -> tuple[list[Word], int]:
+    q = db.query(Word)
+
+    if list_nos:
+        q = q.filter(Word.list_no.in_(list_nos))
+
+    if exclude_familiar:
+        familiar_ids = db.query(WordMark.word_id).filter(WordMark.kind == "familiar")
+        q = q.filter(Word.id.notin_(familiar_ids))
+
+    if sources:
+        q = q.filter(Word.source.in_(sources))
+
+    if examples == "has":
+        q = q.filter(Word.example_en.isnot(None), Word.example_en != "")
+    elif examples == "none":
+        q = q.filter(or_(Word.example_en == "", Word.example_en.is_(None)))
+
+    if letter:
+        q = q.filter(func.lower(Word.word).like(f"{letter.lower()}%"))
+
+    if search:
+        kw = f"%{search}%"
+        q = q.filter(or_(Word.word.like(kw), Word.cn.like(kw)))
+
+    total = q.count()
+
+    if dedup:
+        # group by word, take the smallest id per word
+        sub = (
+            db.query(func.min(Word.id).label("min_id"))
+            .group_by(Word.word)
+            .subquery()
+        )
+        q = q.join(sub, Word.id == sub.c.min_id)
+        total = q.count()
+
+    items = q.order_by(Word.list_no, Word.id).offset((page - 1) * page_size).limit(page_size).all()
+    return items, total
+
+
+def get_lists(db: Session) -> list[dict]:
+    rows = (
+        db.query(Word.list_no, func.count(Word.id))
+        .group_by(Word.list_no)
+        .order_by(Word.list_no)
+        .all()
+    )
+    return [{"list_no": r[0], "count": r[1]} for r in rows]
+
+
+def upsert_word(db: Session, data: dict) -> Word:
+    """Insert or update a word by (list_no, word)."""
+    existing = get_word_by_list_and_word(db, data["list_no"], data["word"])
+    pos_json = json.dumps(data.get("pos", []), ensure_ascii=False)
+    if existing:
+        if data.get("seq") is not None:
+            existing.seq = data["seq"]
+        existing.ipa = data.get("ipa", "")
+        existing.pos = pos_json
+        existing.cn = data.get("cn", "")
+        existing.roots = data.get("roots", "")
+        if data.get("roots_data") is not None:
+            existing.roots_data = json.dumps(
+                data.get("roots_data") or {}, ensure_ascii=False
+            )
+        existing.kin = data.get("kin", "")
+        existing.example_en = data.get("example_en", "")
+        existing.example_zh = data.get("example_zh", "")
+        existing.example_hw = data.get("example_hw", "")
+        db.commit()
+        db.refresh(existing)
+        return existing
+    w = Word(
+        list_no=data["list_no"],
+        seq=data.get("seq") or 0,
+        word=data["word"],
+        ipa=data.get("ipa", ""),
+        pos=pos_json,
+        cn=data.get("cn", ""),
+        roots=data.get("roots", ""),
+        roots_data=json.dumps(data.get("roots_data") or {}, ensure_ascii=False),
+        kin=data.get("kin", ""),
+        example_en=data.get("example_en", ""),
+        example_zh=data.get("example_zh", ""),
+        example_hw=data.get("example_hw", ""),
+    )
+    db.add(w)
+    db.commit()
+    db.refresh(w)
+    return w
+
+
+def get_words_by_lists(
+    db: Session,
+    list_nos: Optional[list[int]] = None,
+    sources: Optional[list[str]] = None,
+) -> list[Word]:
+    """Get all words for quiz generation (no pagination)."""
+    q = db.query(Word)
+    if list_nos:
+        q = q.filter(Word.list_no.in_(list_nos))
+    if sources:
+        q = q.filter(Word.source.in_(sources))
+    return q.order_by(Word.list_no, Word.id).all()
+
+
+def list_sources(db: Session) -> list[dict]:
+    """Group words by source file for the study/practice filters."""
+    rows = (
+        db.query(Word.source, func.count(Word.id), func.min(Word.list_no))
+        .group_by(Word.source)
+        .all()
+    )
+    items = [
+        {"source": r[0] or "", "count": r[1], "list_no": r[2] or 0}
+        for r in rows
+    ]
+    items.sort(key=lambda x: (x["list_no"], x["source"]))
+    return items
+
+
+def create_word(db: Session, data: dict) -> Word:
+    list_no = db.query(func.max(Word.list_no)).scalar() or 1
+    max_seq = db.query(func.max(Word.seq)).filter(Word.list_no == list_no).scalar() or 0
+    w = Word(
+        list_no=list_no,
+        seq=max_seq + 1,
+        word=data["word"].strip(),
+        ipa=data.get("ipa", ""),
+        pos=json.dumps(data.get("pos", []), ensure_ascii=False),
+        cn=data.get("cn", ""),
+        roots=data.get("roots", ""),
+        roots_data=json.dumps(data.get("roots_data") or {}, ensure_ascii=False),
+        kin=data.get("kin", ""),
+        example_en=data.get("example_en", ""),
+        example_zh=data.get("example_zh", ""),
+        example_hw=data.get("example_hw", "") or data["word"].strip(),
+    )
+    db.add(w)
+    db.commit()
+    db.refresh(w)
+    return w
+
+
+def update_word(db: Session, word: Word, data: dict) -> Word:
+    word.word = data["word"].strip()
+    word.ipa = data.get("ipa", "")
+    word.pos = json.dumps(data.get("pos", []), ensure_ascii=False)
+    word.cn = data.get("cn", "")
+    word.roots = data.get("roots", "")
+    if data.get("roots_data") is not None:
+        word.roots_data = json.dumps(data.get("roots_data") or {}, ensure_ascii=False)
+    word.kin = data.get("kin", "")
+    word.example_en = data.get("example_en", "")
+    word.example_zh = data.get("example_zh", "")
+    word.example_hw = data.get("example_hw", "") or word.word
+    db.commit()
+    db.refresh(word)
+    return word
+
+
+def delete_word(db: Session, word: Word) -> None:
+    db.query(WordMark).filter(WordMark.word_id == word.id).delete()
+    db.delete(word)
+    db.commit()
+
+
+def delete_words(db: Session, ids: list[int]) -> int:
+    if not ids:
+        return 0
+    db.query(WordMark).filter(WordMark.word_id.in_(ids)).delete(synchronize_session=False)
+    count = db.query(Word).filter(Word.id.in_(ids)).delete(synchronize_session=False)
+    db.commit()
+    return count
+
+
+def word_ids_by_source(db: Session, source: str) -> list[int]:
+    rows = db.query(Word.id).filter(Word.source == source).all()
+    return [r[0] for r in rows]
+
+
+def words_by_ids(db: Session, ids: list[int], limit: int = 20) -> list[Word]:
+    if not ids:
+        return []
+    return db.query(Word).filter(Word.id.in_(ids)).order_by(Word.id).limit(limit).all()
+
+
+def _filtered_words_query(
+    db: Session,
+    search: Optional[str] = None,
+    sources: Optional[list[str]] = None,
+    letter: Optional[str] = None,
+):
+    q = db.query(Word)
+    if sources:
+        q = q.filter(Word.source.in_(sources))
+    if letter:
+        q = q.filter(func.lower(Word.word).like(f"{letter.lower()}%"))
+    if search:
+        kw = f"%{search}%"
+        q = q.filter(or_(Word.word.like(kw), Word.cn.like(kw)))
+    return q
+
+
+def words_by_filters(
+    db: Session,
+    search: Optional[str] = None,
+    sources: Optional[list[str]] = None,
+    letter: Optional[str] = None,
+    after_id: int = 0,
+    limit: int = 20,
+) -> list[Word]:
+    q = _filtered_words_query(db, search, sources, letter)
+    if after_id:
+        q = q.filter(Word.id > after_id)
+    return q.order_by(Word.id).limit(limit).all()
+
+
+def count_by_filters(
+    db: Session,
+    search: Optional[str] = None,
+    sources: Optional[list[str]] = None,
+    letter: Optional[str] = None,
+) -> int:
+    return _filtered_words_query(db, search, sources, letter).count()
+
+
+def example_stats(
+    db: Session,
+    search: Optional[str] = None,
+    sources: Optional[list[str]] = None,
+    letter: Optional[str] = None,
+) -> dict:
+    """Counts for the has/has-not example quick filter."""
+    base = _filtered_words_query(db, search, sources, letter)
+    total = base.count()
+    with_example = base.filter(
+        Word.example_en.isnot(None), Word.example_en != ""
+    ).count()
+    return {
+        "total": total,
+        "with_example": with_example,
+        "missing": total - with_example,
+    }
+
+
+def roots_stats(
+    db: Session,
+    search: Optional[str] = None,
+    sources: Optional[list[str]] = None,
+    letter: Optional[str] = None,
+) -> dict:
+    """Counts for the structured roots coverage."""
+    rows = _filtered_words_query(db, search, sources, letter).all()
+    total = len(rows)
+    with_roots = sum(1 for word in rows if has_roots_data(word))
+    return {"total": total, "with_roots": with_roots, "missing": total - with_roots}
+
+
+def words_missing_roots(
+    db: Session,
+    search: Optional[str] = None,
+    sources: Optional[list[str]] = None,
+    letter: Optional[str] = None,
+    after_id: int = 0,
+    limit: int = 20,
+) -> list[Word]:
+    q = _filtered_words_query(db, search, sources, letter)
+    if after_id:
+        q = q.filter(Word.id > after_id)
+    picked: list[Word] = []
+    for word in q.order_by(Word.id).all():
+        if has_roots_data(word):
+            continue
+        picked.append(word)
+        if len(picked) >= limit:
+            break
+    return picked
+
+
+def clear_example(db: Session, word_id: int) -> bool:
+    word = db.get(Word, word_id)
+    if not word:
+        return False
+    word.example_en = ""
+    word.example_zh = ""
+    word.example_hw = ""
+    db.commit()
+    return True
+
+
+def _missing_examples_query(
+    db: Session,
+    ids: Optional[list[int]] = None,
+    search: Optional[str] = None,
+    sources: Optional[list[str]] = None,
+    letter: Optional[str] = None,
+):
+    q = db.query(Word).filter(or_(Word.example_en == "", Word.example_en.is_(None)))
+    if ids:
+        q = q.filter(Word.id.in_(ids))
+    if sources:
+        q = q.filter(Word.source.in_(sources))
+    if letter:
+        q = q.filter(func.lower(Word.word).like(f"{letter.lower()}%"))
+    if search:
+        kw = f"%{search}%"
+        q = q.filter(or_(Word.word.like(kw), Word.cn.like(kw)))
+    return q
+
+
+def words_missing_examples(
+    db: Session,
+    ids: Optional[list[int]] = None,
+    search: Optional[str] = None,
+    sources: Optional[list[str]] = None,
+    letter: Optional[str] = None,
+    limit: int = 20,
+    after_id: int = 0,
+) -> list[Word]:
+    q = _missing_examples_query(db, ids, search, sources, letter)
+    if after_id:
+        q = q.filter(Word.id > after_id)
+    return q.order_by(Word.id).limit(limit).all()
+
+
+def count_missing_examples(
+    db: Session,
+    ids: Optional[list[int]] = None,
+    search: Optional[str] = None,
+    sources: Optional[list[str]] = None,
+    letter: Optional[str] = None,
+) -> int:
+    return _missing_examples_query(db, ids, search, sources, letter).count()
+
+
+def get_word_by_word(db: Session, word: str) -> Optional[Word]:
+    """Find any existing word (case-insensitive), preferring the smallest list number."""
+    return (
+        db.query(Word)
+        .filter(func.lower(Word.word) == word.strip().lower())
+        .order_by(Word.list_no, Word.id)
+        .first()
+    )
+
+
+def word_index(db: Session) -> dict[str, dict]:
+    """Map lowercase word -> {id, list_no} for duplicate detection."""
+    index: dict[str, dict] = {}
+    rows = db.query(Word.id, Word.word, Word.list_no).order_by(Word.list_no, Word.id).all()
+    for word_id, word, list_no in rows:
+        key = (word or "").strip().lower()
+        if key and key not in index:
+            index[key] = {"id": word_id, "list_no": list_no}
+    return index
+
+
+def next_list_no(db: Session) -> int:
+    return (db.query(func.max(Word.list_no)).scalar() or 0) + 1
+
+
+def create_import_word(db: Session, list_no: int, data: dict, source: str) -> Word:
+    w = Word(
+        list_no=list_no,
+        seq=data.get("seq") or 0,
+        word=data["word"].strip(),
+        ipa=data.get("ipa", ""),
+        pos=json.dumps(data.get("pos", []), ensure_ascii=False),
+        cn=data.get("cn", ""),
+        roots=data.get("roots", ""),
+        roots_data=json.dumps(data.get("roots_data") or {}, ensure_ascii=False),
+        kin=data.get("kin", ""),
+        example_en=data.get("example_en", ""),
+        example_zh=data.get("example_zh", ""),
+        example_hw=data.get("example_hw", "") or data["word"].strip(),
+        source=source,
+        created_at=now_str(),
+    )
+    db.add(w)
+    return w
+
+
+def overwrite_import_word(db: Session, word: Word, data: dict, source: str) -> Word:
+    if data.get("seq"):
+        word.seq = data["seq"]
+    if data.get("ipa"):
+        word.ipa = data["ipa"]
+    if data.get("pos"):
+        word.pos = json.dumps(data["pos"], ensure_ascii=False)
+    if data.get("cn"):
+        word.cn = data["cn"]
+    if source:
+        word.source = source
+    return word
+
+
+# ---------------------------------------------------------------- marks
+
+def get_mark(db: Session, word_id: int, kind: str) -> Optional[WordMark]:
+    return (
+        db.query(WordMark)
+        .filter(WordMark.word_id == word_id, WordMark.kind == kind)
+        .first()
+    )
+
+
+def add_mark(db: Session, word_id: int, kind: str, increment: bool = False) -> WordMark:
+    mark = get_mark(db, word_id, kind)
+    stamp = now_str()
+    if mark:
+        if increment:
+            mark.wrong_count = (mark.wrong_count or 0) + 1
+        mark.last_at = stamp
+    else:
+        mark = WordMark(
+            word_id=word_id,
+            kind=kind,
+            wrong_count=1 if increment else 0,
+            created_at=stamp,
+            last_at=stamp,
+        )
+        db.add(mark)
+    db.commit()
+    db.refresh(mark)
+    return mark
+
+
+def remove_mark(db: Session, word_id: int, kind: str) -> bool:
+    mark = get_mark(db, word_id, kind)
+    if not mark:
+        return False
+    db.delete(mark)
+    db.commit()
+    return True
+
+
+def clear_marks(db: Session, kind: str) -> int:
+    count = db.query(WordMark).filter(WordMark.kind == kind).delete()
+    db.commit()
+    return count
+
+
+def list_marks(db: Session, kind: str) -> list[tuple[WordMark, Word]]:
+    return (
+        db.query(WordMark, Word)
+        .join(Word, Word.id == WordMark.word_id)
+        .filter(WordMark.kind == kind)
+        .order_by(WordMark.last_at.desc(), WordMark.id.desc())
+        .all()
+    )
+
+
+def mark_counts(db: Session) -> dict:
+    rows = db.query(WordMark.kind, func.count(WordMark.id)).group_by(WordMark.kind).all()
+    counts = {"familiar": 0, "wrong": 0}
+    for kind, count in rows:
+        counts[kind] = count
+    return counts
+
+
+def mark_word_ids(db: Session, kind: str) -> set[int]:
+    rows = db.query(WordMark.word_id).filter(WordMark.kind == kind).all()
+    return {r[0] for r in rows}

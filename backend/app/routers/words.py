@@ -1,0 +1,513 @@
+# -*- coding: utf-8 -*-
+"""Words router."""
+import json
+import os
+import threading
+import time
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
+from sqlalchemy.orm import Session
+
+from ..database import get_db
+from .. import config, crud
+from ..schemas import (
+    BatchDeleteIn,
+    FillExamplesIn,
+    FillRootsIn,
+    RootsData,
+    RootsParseIn,
+    RootsStatsOut,
+    SourceInfo,
+    WordListResponse,
+    WordLookupIn,
+    WordLookupOut,
+    WordOut,
+    WordUpsert,
+)
+from ..services.audio import audio_path, example_audio_path, generate_audio, generate_example_audio
+from ..services.dictionary import fetch_dictionary, fetch_roots_kin_local
+from ..services.examples import fetch_examples, fetch_one, local_model_status
+from ..services.roots import generate_roots, kin_to_text, roots_to_text
+
+router = APIRouter(prefix="/api/words", tags=["words"])
+
+
+def _to_out(w) -> WordOut:
+    return WordOut.from_orm(w)
+
+
+@router.get("", response_model=WordListResponse)
+def list_words(
+    list_nos: str = Query(None, description="Comma-separated list numbers, e.g. 21,22"),
+    search: str = Query(None, description="Search by word or Chinese meaning"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=500),
+    dedup: bool = Query(False, description="Deduplicate by word"),
+    letter: str = Query(None, max_length=1, description="Filter by first letter, e.g. a"),
+    sources: str = Query(None, description="Comma-separated source files"),
+    examples: str = Query(None, description="has / none — filter by example presence"),
+    exclude_familiar: bool = Query(False, description="Exclude words marked as familiar"),
+    db: Session = Depends(get_db),
+):
+    nums = None
+    if list_nos:
+        nums = [int(x) for x in list_nos.split(",") if x.strip().isdigit()]
+    srcs = None
+    if sources:
+        # frontend joins file names with \u0001 to avoid issues with commas in names
+        srcs = [x for x in sources.split("\u0001") if x]
+    items, total = crud.list_words(
+        db, nums, search, page, page_size, dedup, letter, srcs, examples, exclude_familiar
+    )
+    return WordListResponse(
+        total=total,
+        page=page,
+        page_size=page_size,
+        items=[_to_out(w) for w in items],
+    )
+
+
+@router.get("/sources", response_model=list[SourceInfo])
+def list_sources(db: Session = Depends(get_db)):
+    return crud.list_sources(db)
+
+
+@router.get("/missing-examples/count")
+def missing_examples_count(
+    search: str = Query(None),
+    sources: str = Query(None),
+    letter: str = Query(None, max_length=1),
+    db: Session = Depends(get_db),
+):
+    srcs = [x for x in sources.split("\u0001") if x] if sources else None
+    count = crud.count_missing_examples(
+        db, search=search or None, sources=srcs, letter=letter or None
+    )
+    return {"count": count}
+
+
+@router.get("/example-stats")
+def example_stats(
+    search: str = Query(None),
+    sources: str = Query(None),
+    letter: str = Query(None, max_length=1),
+    db: Session = Depends(get_db),
+):
+    srcs = [x for x in sources.split("\u0001") if x] if sources else None
+    return crud.example_stats(
+        db, search=search or None, sources=srcs, letter=letter or None
+    )
+
+
+@router.get("/local-model")
+def local_model():
+    """Report whether the LM Studio OpenAI-compatible server is reachable."""
+    return local_model_status()
+
+
+@router.get("/roots-stats", response_model=RootsStatsOut)
+def roots_stats(
+    search: str = Query(None),
+    sources: str = Query(None),
+    db: Session = Depends(get_db),
+):
+    srcs = [x for x in sources.split("\u0001") if x] if sources else None
+    return crud.roots_stats(db, search=search or None, sources=srcs)
+
+
+@router.post("/roots/parse", response_model=RootsData)
+def parse_roots(payload: RootsParseIn):
+    """Preview a structured breakdown without writing it to the database."""
+    word = (payload.word or "").strip()
+    if not word:
+        raise HTTPException(status_code=400, detail="单词不能为空")
+    provider = payload.provider if payload.provider in ("auto", "builtin", "local") else "auto"
+    return generate_roots(word, provider)
+
+
+@router.post("/fill-roots")
+def fill_roots(payload: FillRootsIn, db: Session = Depends(get_db)):
+    """Fill structured roots for a small batch of words."""
+    limit = max(1, min(payload.limit, 20))
+    provider = payload.provider if payload.provider in ("auto", "builtin", "local") else "auto"
+    search = payload.search or None
+    sources = payload.sources or None
+    scope = "all" if payload.scope == "all" else "missing"
+
+    if scope == "all":
+        words = crud.words_by_filters(
+            db, search, sources, None, payload.after_id, limit
+        )
+    else:
+        words = crud.words_missing_roots(
+            db, search=search, sources=sources, after_id=payload.after_id, limit=limit
+        )
+
+    processed = 0
+    filled = 0
+    failed = 0
+    last_id = payload.after_id
+    started = time.monotonic()
+    budget = 120
+    local_timeout = min(config.LOCAL_LLM_TIMEOUT, 60) if provider in ("auto", "local") else None
+
+    for word in words:
+        if processed and time.monotonic() - started > budget:
+            break
+        processed += 1
+        last_id = word.id
+        try:
+            data = generate_roots(word.word, provider, local_timeout=local_timeout)
+        except Exception:  # noqa: BLE001 - a single bad word must not break the batch
+            failed += 1
+            continue
+        if not data.get("parts"):
+            failed += 1
+            continue
+        word.roots_data = json.dumps(data, ensure_ascii=False)
+        if not (word.roots or "").strip():
+            word.roots = roots_to_text(data)
+        if not (word.kin or "").strip():
+            word.kin = kin_to_text(data.get("kin") or [])
+        db.commit()
+        filled += 1
+
+    stats = crud.roots_stats(db, search=search, sources=sources)
+    if scope == "all":
+        has_more = bool(
+            crud.words_by_filters(db, search, sources, None, last_id, 1)
+        )
+        remaining = stats["total"]
+    else:
+        has_more = bool(
+            crud.words_missing_roots(
+                db, search=search, sources=sources, after_id=last_id, limit=1
+            )
+        )
+        remaining = stats["missing"]
+
+    return {
+        "processed": processed,
+        "filled": filled,
+        "failed": failed,
+        "remaining": remaining,
+        "last_id": last_id,
+        "has_more": has_more,
+        "next_after_id": last_id,
+    }
+
+
+@router.post("/lookup", response_model=WordLookupOut)
+def lookup_word(payload: WordLookupIn):
+    """Auto-fill all available fields for a single word.
+
+    ipa / pos / cn always come from Youdao's online dictionary.
+    examples (en + zh) and roots / kin use the selected provider
+    (api = online dictionary, local = LM Studio).
+    """
+    word = (payload.word or "").strip()
+    if not word:
+        raise HTTPException(status_code=400, detail="单词不能为空")
+    provider = "local" if payload.provider == "local" else "api"
+
+    result = {
+        "ipa": "",
+        "pos": [],
+        "cn": "",
+        "roots": "",
+        "kin": "",
+        "example_en": "",
+        "example_zh": "",
+        "example_hw": "",
+    }
+
+    # 1. Youdao: ipa, pos, cn, kin (word forms)
+    info = fetch_dictionary(word)
+    result["ipa"] = info["ipa"]
+    result["pos"] = info["pos"]
+    result["cn"] = info["cn"]
+    if provider == "api":
+        result["kin"] = info["kin"]
+
+    # 2. Examples: bilingual sentence pair
+    try:
+        pair = fetch_one(word, provider=provider)
+        result["example_en"] = pair.get("en", "")
+        result["example_zh"] = pair.get("zh", "")
+    except Exception:  # noqa: BLE001 - best effort
+        pass
+
+    # 3. Roots + kin: local model (or Youdao word forms for api)
+    if provider == "local":
+        rk = fetch_roots_kin_local(word)
+        result["roots"] = rk["roots"]
+        result["kin"] = rk["kin"] or info["kin"]
+
+    # 4. Highlight word defaults to the word itself
+    result["example_hw"] = word
+
+    return result
+
+
+@router.post("", response_model=WordOut, status_code=201)
+def create_word(payload: WordUpsert, db: Session = Depends(get_db)):
+    if not payload.word.strip():
+        raise HTTPException(status_code=400, detail="单词不能为空")
+    w = crud.create_word(db, payload.model_dump())
+    return _to_out(w)
+
+
+@router.put("/{word_id}", response_model=WordOut)
+def update_word(word_id: int, payload: WordUpsert, db: Session = Depends(get_db)):
+    w = crud.get_word(db, word_id)
+    if not w:
+        raise HTTPException(status_code=404, detail="Word not found")
+    if not payload.word.strip():
+        raise HTTPException(status_code=400, detail="单词不能为空")
+    w = crud.update_word(db, w, payload.model_dump())
+    return _to_out(w)
+
+
+@router.post("/batch-delete")
+def batch_delete_words(payload: BatchDeleteIn, db: Session = Depends(get_db)):
+    deleted = crud.delete_words(db, payload.ids)
+    return {"deleted": deleted}
+
+
+@router.post("/backfill-ipa")
+def backfill_ipa(db: Session = Depends(get_db)):
+    """Fill empty phonetic transcriptions in the background."""
+    from ..models import Word
+    from ..services.phonetic import backfill_missing_ipa
+
+    missing = (
+        db.query(Word)
+        .filter((Word.ipa.is_(None)) | (Word.ipa == ""))
+        .count()
+    )
+    if missing:
+        threading.Thread(
+            target=_run_ipa_backfill, args=(backfill_missing_ipa,), daemon=True
+        ).start()
+    return {"missing": missing, "started": bool(missing)}
+
+
+def _run_ipa_backfill(fn):
+    from ..database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        fn(db)
+    finally:
+        db.close()
+
+
+@router.post("/fill-examples")
+def fill_examples(payload: FillExamplesIn, db: Session = Depends(get_db)):
+    limit = max(1, min(payload.limit, 50))
+    filters = (
+        payload.ids or None,
+        payload.search or None,
+        payload.sources or None,
+        payload.letter or None,
+    )
+    if payload.ids:
+        # Selected words are regenerated even if they already have an example.
+        words = crud.words_by_ids(db, payload.ids, limit)
+    elif payload.scope == "all":
+        words = crud.words_by_filters(
+            db,
+            payload.search or None,
+            payload.sources or None,
+            payload.letter or None,
+            payload.after_id,
+            limit,
+        )
+    else:
+        words = crud.words_missing_examples(
+            db, *filters, limit=limit, after_id=payload.after_id
+        )
+    if not words:
+        return {
+            "processed": 0,
+            "filled": 0,
+            "translated": 0,
+            "failed": 0,
+            "was_missing": 0,
+            "remaining": 0,
+            "last_id": payload.after_id,
+        }
+
+    provider = "local" if payload.provider == "local" else "api"
+    mapping = fetch_examples([w.word for w in words], provider=provider)
+    filled = 0
+    translated = 0
+    was_missing = 0
+    for w in words:
+        item = mapping.get(w.word)
+        if not item:
+            continue
+        had_example = bool((w.example_en or "").strip())
+        w.example_en = item["en"]
+        if item.get("zh"):
+            w.example_zh = item["zh"]
+            translated += 1
+        if not w.example_hw:
+            w.example_hw = w.word
+        filled += 1
+        if not had_example:
+            was_missing += 1
+    db.commit()
+
+    if payload.ids:
+        remaining = crud.count_missing_examples(db, ids=payload.ids)
+    elif payload.scope == "all":
+        remaining = 0
+    else:
+        remaining = crud.count_missing_examples(db, *filters)
+    return {
+        "processed": len(words),
+        "filled": filled,
+        "translated": translated,
+        "failed": len(words) - filled,
+        "was_missing": was_missing,
+        "remaining": remaining,
+        "last_id": words[-1].id,
+    }
+
+
+@router.post("/{word_id}/regenerate-example")
+def regenerate_example(
+    word_id: int,
+    provider: str = Query("local", description="local / api"),
+    db: Session = Depends(get_db),
+):
+    """Regenerate the example sentence of a single word (overwrites existing)."""
+    w = crud.get_word(db, word_id)
+    if not w:
+        raise HTTPException(status_code=404, detail="单词不存在")
+
+    used = "local" if provider == "local" else "api"
+    mapping = fetch_examples([w.word], provider=used)
+    fallback = False
+    if not mapping and used == "local":
+        # Local model offline / failed -> fall back to the free dictionary API.
+        mapping = fetch_examples([w.word], provider="api")
+        fallback = bool(mapping)
+        used = "api"
+    item = mapping.get(w.word)
+    if not item:
+        raise HTTPException(status_code=502, detail="未能生成例句，请检查本地模型或网络")
+
+    w.example_en = item["en"]
+    if item.get("zh"):
+        w.example_zh = item["zh"]
+    if not w.example_hw:
+        w.example_hw = w.word
+    db.commit()
+    db.refresh(w)
+    return {
+        "example_en": w.example_en,
+        "example_zh": w.example_zh or "",
+        "example_hw": w.example_hw or "",
+        "provider": used,
+        "fallback": fallback,
+    }
+
+
+@router.post("/{word_id}/clear-example")
+def clear_example(word_id: int, db: Session = Depends(get_db)):
+    if not crud.clear_example(db, word_id):
+        raise HTTPException(status_code=404, detail="单词不存在")
+    return {"ok": True}
+
+
+@router.delete("/{word_id}", status_code=204)
+def delete_word(word_id: int, db: Session = Depends(get_db)):
+    w = crud.get_word(db, word_id)
+    if not w:
+        raise HTTPException(status_code=404, detail="Word not found")
+    crud.delete_word(db, w)
+
+
+@router.get("/{word_id}", response_model=WordOut)
+def get_word(word_id: int, db: Session = Depends(get_db)):
+    w = crud.get_word(db, word_id)
+    if not w:
+        raise HTTPException(status_code=404, detail="Word not found")
+    return _to_out(w)
+
+
+@router.get("/{word_id}/audio")
+def get_audio(word_id: int, db: Session = Depends(get_db)):
+    w = crud.get_word(db, word_id)
+    if not w:
+        raise HTTPException(status_code=404, detail="Word not found")
+    path = audio_path(w.word)
+    if not os.path.isfile(path):
+        # try to generate on the fly (best effort)
+        import asyncio
+        try:
+            asyncio.run(generate_audio(w.word))
+        except Exception:
+            pass
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Audio not found")
+    return FileResponse(path, media_type="audio/mpeg", filename=f"{w.word}.mp3")
+
+
+@router.get("/{word_id}/cn-audio")
+def get_cn_audio(word_id: int, db: Session = Depends(get_db)):
+    """Chinese meaning audio (zh-CN-XiaoxiaoNeural)."""
+    w = crud.get_word(db, word_id)
+    if not w:
+        raise HTTPException(status_code=404, detail="Word not found")
+    text = (w.cn or "").strip()
+    if not text:
+        raise HTTPException(status_code=404, detail="该单词暂无中文释义")
+    path = example_audio_path(text)
+    if not os.path.isfile(path):
+        import asyncio
+        try:
+            asyncio.run(generate_example_audio(text, voice=config.TTS_VOICE_ZH))
+        except Exception:
+            pass
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=503, detail="中文音频生成失败")
+    return FileResponse(path, media_type="audio/mpeg")
+
+
+@router.get("/{word_id}/example-audio")
+def get_example_audio(word_id: int, db: Session = Depends(get_db)):
+    w = crud.get_word(db, word_id)
+    if not w:
+        raise HTTPException(status_code=404, detail="Word not found")
+    text = (w.example_en or "").strip()
+    if not text:
+        raise HTTPException(status_code=404, detail="该单词暂无例句")
+    path = example_audio_path(text)
+    if not os.path.isfile(path):
+        import asyncio
+        try:
+            asyncio.run(generate_example_audio(text))
+        except Exception:
+            pass
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=503, detail="例句音频生成失败")
+    return FileResponse(path, media_type="audio/mpeg")
+
+
+@router.get("/random")
+def random_words(
+    list_nos: str = Query(None),
+    count: int = Query(10, ge=1, le=200),
+    db: Session = Depends(get_db),
+):
+    import random
+    nums = None
+    if list_nos:
+        nums = [int(x) for x in list_nos.split(",") if x.strip().isdigit()]
+    words = crud.get_words_by_lists(db, nums)
+    random.shuffle(words)
+    return [_to_out(w) for w in words[:count]]
