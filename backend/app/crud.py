@@ -80,6 +80,7 @@ def list_words(
     sources: Optional[list[str]] = None,
     examples: Optional[str] = None,
     exclude_familiar: bool = False,
+    roots: Optional[str] = None,
 ) -> tuple[list[Word], int]:
     q = db.query(Word)
 
@@ -104,6 +105,28 @@ def list_words(
     if search:
         kw = f"%{search}%"
         q = q.filter(or_(Word.word.like(kw), Word.cn.like(kw)))
+
+    # Roots presence can't be expressed in SQL portably without JSON functions,
+    # so filter the already-filtered set in Python. At current scale (hundreds of
+    # words) this is fine and keeps the same structured-roots criterion as the stats.
+    if roots in ("has", "none"):
+        want = roots == "has"
+        rows = q.order_by(Word.list_no, Word.id).all()
+        rows = [w for w in rows if has_roots_data(w) == want]
+        if dedup:
+            seen: set[str] = set()
+            deduped: list[Word] = []
+            for w in rows:
+                key = (w.word or "").lower()
+                if key in seen:
+                    continue
+                seen.add(key)
+                deduped.append(w)
+            rows = deduped
+        total = len(rows)
+        start = (page - 1) * page_size
+        items = rows[start : start + page_size]
+        return items, total
 
     total = q.count()
 

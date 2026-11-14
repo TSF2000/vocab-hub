@@ -55,6 +55,24 @@
       >无例句 <b>{{ exampleStats.missing }}</b></button>
     </div>
 
+    <div class="ex-filter">
+      <button
+        class="chip"
+        :class="{ active: rootsFilter === 'all' }"
+        @click="setRootsFilter('all')"
+      >全部 <b>{{ rootsStats.total }}</b></button>
+      <button
+        class="chip"
+        :class="{ active: rootsFilter === 'with' }"
+        @click="setRootsFilter('with')"
+      >有词根 <b>{{ rootsStats.with_roots }}</b></button>
+      <button
+        class="chip"
+        :class="{ active: rootsFilter === 'none' }"
+        @click="setRootsFilter('none')"
+      >无词根 <b>{{ rootsStats.missing }}</b></button>
+    </div>
+
     <div class="bulk">
       <el-checkbox
         :model-value="allChecked"
@@ -586,6 +604,14 @@ const setExampleFilter = (key) => {
   reload()
 }
 
+const rootsFilter = ref('all')
+
+const setRootsFilter = (key) => {
+  if (rootsFilter.value === key) return
+  rootsFilter.value = key
+  reload()
+}
+
 const loadStats = async () => {
   try {
     const { data } = await getExampleStats({
@@ -691,6 +717,7 @@ const load = async () => {
   loading.value = true
   clearSelection()
   loadStats()
+  loadRootsStats()
   try {
     const { data } = await searchWords({
       page: page.value,
@@ -701,6 +728,12 @@ const load = async () => {
         exampleFilter.value === 'all'
           ? undefined
           : exampleFilter.value === 'with'
+            ? 'has'
+            : 'none',
+      roots:
+        rootsFilter.value === 'all'
+          ? undefined
+          : rootsFilter.value === 'with'
             ? 'has'
             : 'none'
     })

@@ -47,6 +47,7 @@ def list_words(
     letter: str = Query(None, max_length=1, description="Filter by first letter, e.g. a"),
     sources: str = Query(None, description="Comma-separated source files"),
     examples: str = Query(None, description="has / none — filter by example presence"),
+    roots: str = Query(None, description="has / none — filter by structured roots"),
     exclude_familiar: bool = Query(False, description="Exclude words marked as familiar"),
     db: Session = Depends(get_db),
 ):
@@ -58,7 +59,7 @@ def list_words(
         # frontend joins file names with \u0001 to avoid issues with commas in names
         srcs = [x for x in sources.split("\u0001") if x]
     items, total = crud.list_words(
-        db, nums, search, page, page_size, dedup, letter, srcs, examples, exclude_familiar
+        db, nums, search, page, page_size, dedup, letter, srcs, examples, exclude_familiar, roots
     )
     return WordListResponse(
         total=total,
