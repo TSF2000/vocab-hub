@@ -244,7 +244,7 @@ const wrongList = ref([])
 const started = ref(false)
 const familiarIds = ref(new Set())
 const savedSession = ref(null)
-const rootsOpen = ref(false)
+const rootsOpen = ref(true)
 let storageWarningShown = false
 
 const STORAGE_KEY = 'vocab-hub-wrong'
@@ -410,7 +410,7 @@ const beginWith = (list) => {
   wrongList.value = []
   selectedIdx.value = -1
   answered.value = false
-  rootsOpen.value = false
+  rootsOpen.value = true
   started.value = true
   storageWarningShown = false
   persistProgress()
@@ -469,7 +469,7 @@ const resumeSavedQuiz = () => {
   selectedIdx.value = session.selectedIdx
   answered.value = session.answered
   correctCount.value = session.correctCount
-  rootsOpen.value = false
+  rootsOpen.value = true
   const questionById = new Map(
     session.questions.filter(question => !question.retry).map(question => [question.id, question])
   )
@@ -557,7 +557,6 @@ const next = () => {
   currentIdx.value++
   selectedIdx.value = -1
   answered.value = false
-  rootsOpen.value = false
   if (currentIdx.value >= questions.value.length) {
     savedSession.value = null
     if (!clearQuizSession()) ElMessage.warning('进度清除失败，返回练习中心后可重试')
