@@ -4,6 +4,7 @@ import os
 import re
 
 from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker, declarative_base
 
 from . import config
@@ -11,20 +12,47 @@ from . import config
 os.makedirs(config.DATA_DIR, exist_ok=True)
 
 
-def _build_engine():
-    """SQLite uses thread-agnostic connections; MySQL needs a resilient pool."""
-    if config.DB_URL.startswith("sqlite"):
-        return create_engine(
-            config.DB_URL,
-            connect_args={"check_same_thread": False},
-            echo=False,
-        )
+def _sqlite_engine():
     return create_engine(
+        config.SQLITE_URL,
+        connect_args={"check_same_thread": False},
+        echo=False,
+    )
+
+
+def _build_engine():
+    """SQLite uses thread-agnostic connections; MySQL needs a resilient pool.
+
+    未配置 MySQL 时直接使用 SQLite；配置了但连接失败时打印原因并回退到
+    SQLite，保证服务仍能启动，修复配置后重启即可切回 MySQL。
+    """
+    if not os.environ.get("VOCAB_DB_URL"):
+        print(f"[db] 未配置 VOCAB_DB_URL，使用 SQLite：{config.SQLITE_URL}")
+        return _sqlite_engine()
+
+    if config.DB_URL.startswith("sqlite"):
+        return _sqlite_engine()
+
+    safe_url = make_url(config.DB_URL).render_as_string(hide_password=True)
+    mysql_engine = create_engine(
         config.DB_URL,
         pool_pre_ping=True,
         pool_recycle=3600,
         echo=False,
     )
+    try:
+        with mysql_engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except Exception as exc:  # noqa: BLE001 - 启动阶段兜底
+        mysql_engine.dispose()
+        print(f"[db] MySQL 连接失败：{type(exc).__name__}: {exc}")
+        print(f"[db] 目标：{safe_url}")
+        print(f"[db] 已回退到 SQLite：{config.SQLITE_URL}")
+        print("[db] 修复 VOCAB_DB_URL 后重启服务即可切回 MySQL；期间写入会落在 SQLite。")
+        return _sqlite_engine()
+
+    print(f"[db] 使用 MySQL：{safe_url}")
+    return mysql_engine
 
 
 engine = _build_engine()

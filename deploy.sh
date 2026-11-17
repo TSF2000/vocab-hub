@@ -172,6 +172,18 @@ if [ "$RUN_USER" != "root" ]; then
     chown -R "$RUN_USER":"$(id -gn "$RUN_USER")" "$APP_DIR/frontend/node_modules" "$APP_DIR/backend/dist" 2>/dev/null || true
 fi
 
+# ---------- 数据迁移 ----------
+
+log "迁移 SQLite 数据到 MySQL（未配置或连接失败时回退 SQLite）"
+(
+    if [ -f "$ENV_FILE" ]; then
+        set -a
+        . "$ENV_FILE"
+        set +a
+    fi
+    "$APP_DIR/backend/.venv/bin/python" "$APP_DIR/backend/scripts/migrate_sqlite_to_mysql.py"
+) || warn "MySQL 迁移未完成，服务启动时会检测连接并使用 SQLite 兜底"
+
 # ---------- 音频缓存校验 ----------
 
 if [ "${VOCAB_SKIP_AUDIO_CHECK:-0}" = "1" ]; then

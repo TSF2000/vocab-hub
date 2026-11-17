@@ -10,8 +10,9 @@ vocab-hub 一键拉取部署脚本（Windows，计划任务开机自启）
     .\deploy.ps1 -Port 8080
     .\deploy.ps1 -RepoUrl https://github.com/TSF2000/vocab-hub.git -Branch master -Dir C:\vocab-hub
 
-重复执行即完成更新：拉取代码 -> 安装依赖 -> 构建前端 -> 校验音频缓存 -> 重启服务。
+重复执行即完成更新：拉取代码 -> 安装依赖 -> 构建前端 -> 迁移数据 -> 校验音频缓存 -> 重启服务。
 backend\data、backend\audio 不在 git 中，更新不会覆盖数据库、资料和音频缓存。
+数据迁移会自动执行：未配置 MySQL 或连接失败时打印原因，服务回退到 SQLite。
 音频缓存校验会补齐缺失或损坏的单词发音、中文释义和例句语音；加 -SkipAudioCheck 可跳过。
 #>
 [CmdletBinding()]
@@ -174,6 +175,20 @@ if (Test-Path (Join-Path $backend "dist")) {
     Remove-Item -Recurse -Force (Join-Path $backend "dist")
 }
 Copy-Item -Recurse (Join-Path $frontend "dist") (Join-Path $backend "dist")
+
+# ---------- 数据迁移 ----------
+
+Write-Step "迁移 SQLite 数据到 MySQL（未配置或连接失败时自动回退 SQLite）"
+Push-Location $backend
+try {
+    & $pythonExe "scripts\migrate_sqlite_to_mysql.py"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warn "MySQL 迁移未完成（退出码 $LASTEXITCODE），服务启动时会检测连接并使用 SQLite 兜底"
+    }
+}
+finally {
+    Pop-Location
+}
 
 # ---------- 音频缓存校验 ----------
 
