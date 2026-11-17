@@ -27,7 +27,7 @@ from ..schemas import (
     WordOut,
     WordUpsert,
 )
-from ..services.audio import audio_path, example_audio_path, generate_audio, generate_example_audio
+from ..services.audio import audio_path, example_audio_path, ensure_example_audio, ensure_word_audio
 from ..services.dictionary import fetch_dictionary, fetch_roots_kin_local
 from ..services.examples import fetch_examples, fetch_one, local_model_status
 from ..services.roots import generate_roots, kin_to_text, roots_to_text
@@ -491,17 +491,9 @@ def get_audio(word_id: int, db: Session = Depends(get_db)):
     w = crud.get_word(db, word_id)
     if not w:
         raise HTTPException(status_code=404, detail="Word not found")
-    path = audio_path(w.word)
-    if not os.path.isfile(path):
-        # try to generate on the fly (best effort)
-        import asyncio
-        try:
-            asyncio.run(generate_audio(w.word))
-        except Exception:
-            pass
-    if not os.path.isfile(path):
-        raise HTTPException(status_code=404, detail="Audio not found")
-    return FileResponse(path, media_type="audio/mpeg", filename=f"{w.word}.mp3")
+    if not ensure_word_audio(w.word):
+        raise HTTPException(status_code=503, detail="音频生成失败，请稍后重试")
+    return FileResponse(audio_path(w.word), media_type="audio/mpeg", filename=f"{w.word}.mp3")
 
 
 @router.get("/{word_id}/cn-audio")
@@ -513,16 +505,9 @@ def get_cn_audio(word_id: int, db: Session = Depends(get_db)):
     text = (w.cn or "").strip()
     if not text:
         raise HTTPException(status_code=404, detail="该单词暂无中文释义")
-    path = example_audio_path(text)
-    if not os.path.isfile(path):
-        import asyncio
-        try:
-            asyncio.run(generate_example_audio(text, voice=config.TTS_VOICE_ZH))
-        except Exception:
-            pass
-    if not os.path.isfile(path):
+    if not ensure_example_audio(text, voice=config.TTS_VOICE_ZH):
         raise HTTPException(status_code=503, detail="中文音频生成失败")
-    return FileResponse(path, media_type="audio/mpeg")
+    return FileResponse(example_audio_path(text), media_type="audio/mpeg")
 
 
 @router.get("/{word_id}/example-audio")
@@ -533,16 +518,9 @@ def get_example_audio(word_id: int, db: Session = Depends(get_db)):
     text = (w.example_en or "").strip()
     if not text:
         raise HTTPException(status_code=404, detail="该单词暂无例句")
-    path = example_audio_path(text)
-    if not os.path.isfile(path):
-        import asyncio
-        try:
-            asyncio.run(generate_example_audio(text))
-        except Exception:
-            pass
-    if not os.path.isfile(path):
+    if not ensure_example_audio(text):
         raise HTTPException(status_code=503, detail="例句音频生成失败")
-    return FileResponse(path, media_type="audio/mpeg")
+    return FileResponse(example_audio_path(text), media_type="audio/mpeg")
 
 
 @router.get("/random")

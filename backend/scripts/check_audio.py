@@ -23,43 +23,10 @@ from app.services.audio import (  # noqa: E402
     example_audio_path,
     generate_missing_audio,
     generate_missing_example_audio,
+    is_valid_mp3,
 )
 
-MIN_BYTES = 1024
-HEAD_BYTES = 8192
 DEFAULT_CONCURRENCY = 8
-
-
-def is_valid_mp3(path: str) -> bool:
-    """存在、体积合理，且头部能找到 MP3 帧同步头。"""
-    try:
-        if os.path.getsize(path) < MIN_BYTES:
-            return False
-        with open(path, "rb") as fh:
-            head = fh.read(HEAD_BYTES)
-    except OSError:
-        return False
-    if len(head) < 2:
-        return False
-
-    start = 0
-    if head[:3] == b"ID3" and len(head) >= 10:
-        tag_size = (
-            ((head[6] & 0x7F) << 21)
-            | ((head[7] & 0x7F) << 14)
-            | ((head[8] & 0x7F) << 7)
-            | (head[9] & 0x7F)
-        )
-        start = min(10 + tag_size, len(head))
-
-    for i in range(start, len(head) - 1):
-        if head[i] != 0xFF:
-            continue
-        b1 = head[i + 1]
-        # 同步码 + 合法版本 / 层，排除保留值
-        if (b1 & 0xE0) == 0xE0 and (b1 & 0x18) != 0x08 and (b1 & 0x06) != 0:
-            return True
-    return False
 
 
 def collect_expected():
