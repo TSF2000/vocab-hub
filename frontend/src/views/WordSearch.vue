@@ -58,7 +58,8 @@
             class="hide-familiar"
             :class="{ active: hideFamiliar }"
             :aria-pressed="hideFamiliar"
-            :title="hideFamiliar ? '点击显示已熟单词' : '点击隐藏已熟单词'"
+            :disabled="!isLoggedIn"
+            :title="!isLoggedIn ? '登录后可隐藏熟词' : (hideFamiliar ? '点击显示已熟单词' : '点击隐藏已熟单词')"
             @click="toggleHideFamiliar"
           >
             <span class="tick">{{ hideFamiliar ? '✓' : '+' }}</span>
@@ -72,16 +73,27 @@
               <el-radio-button value="en">只读单词</el-radio-button>
               <el-radio-button value="both">单词+中文</el-radio-button>
             </el-radio-group>
-            <el-input-number
-              v-model="playInterval"
-              :min="0.5"
-              :max="10"
-              :step="0.5"
-              size="small"
-              controls-position="right"
-              class="interval-input"
-            />
-            <span class="interval-unit">秒</span>
+            <div class="interval-stepper" role="group" aria-label="连续播放间隔（秒）">
+              <button
+                type="button"
+                class="interval-arrow"
+                aria-label="减少 0.1 秒"
+                title="-0.1 秒"
+                @click="bumpInterval(-0.1)"
+              >
+                <svg viewBox="0 0 8 12" aria-hidden="true"><path d="M6.5 1 1.5 6l5 5" /></svg>
+              </button>
+              <div class="interval-value">{{ playIntervalLabel }}<span>秒</span></div>
+              <button
+                type="button"
+                class="interval-arrow"
+                aria-label="增加 0.1 秒"
+                title="+0.1 秒"
+                @click="bumpInterval(0.1)"
+              >
+                <svg viewBox="0 0 8 12" aria-hidden="true"><path d="M1.5 1 6.5 6l-5 5" /></svg>
+              </button>
+            </div>
           </div>
           <button class="btn ghost" @click="playAll">{{ playing ? '■ 停止播放' : '▶ 连续播放' }}</button>
         </div>
@@ -128,12 +140,12 @@
           <button
             class="mini"
             :class="{ on: familiarIds.has(row.id) }"
-            :title="familiarIds.has(row.id) ? '移出熟词本' : '加入熟词本'"
+            :title="!isLoggedIn ? '登录后可标记熟词' : (familiarIds.has(row.id) ? '移出熟词本' : '加入熟词本')"
             @click.stop="toggleFamiliar(row)"
           >{{ familiarIds.has(row.id) ? '已熟' : '标熟' }}</button>
-          <button class="mini" title="修改词性和词义" @click.stop="openEdit(row)">编辑</button>
+          <button v-if="isAdmin" class="mini" title="修改词性和词义" @click.stop="openEdit(row)">编辑</button>
           <button
-            v-if="!row.example_en"
+            v-if="isAdmin && !row.example_en"
             class="mini"
             :disabled="regenId === row.id"
             title="生成例句"
@@ -157,13 +169,15 @@
           </div>
           <span v-if="row.example_zh" class="zh">{{ row.example_zh }}</span>
           <div class="eg-acts">
-            <button
-              class="del-eg regen-eg"
-              :disabled="regenId === row.id"
-              :title="`用${exampleProvider === 'local' ? '本地模型' : '免费词典'}重新生成例句`"
-              @click.stop="regenerate(row)"
-            >{{ regenId === row.id ? '生成中…' : '换一个' }}</button>
-            <button class="del-eg" title="删除例句" @click.stop="removeExample(row)">删除</button>
+            <template v-if="isAdmin">
+              <button
+                class="del-eg regen-eg"
+                :disabled="regenId === row.id"
+                :title="`用${exampleProvider === 'local' ? '本地模型' : '免费词典'}重新生成例句`"
+                @click.stop="regenerate(row)"
+              >{{ regenId === row.id ? '生成中…' : '换一个' }}</button>
+              <button class="del-eg" title="删除例句" @click.stop="removeExample(row)">删除</button>
+            </template>
           </div>
         </div>
 
@@ -245,7 +259,9 @@
 
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { useRouter } from 'vue-router'
 import { searchWords, getWordAudio, getCnAudio, getMarks, addMark, removeMark, getMarkCounts, clearExample, updateWord, regenerateExample } from '../api'
+import { isLoggedIn, isAdmin } from '../composables/auth'
 import WordRootsCard from '../components/WordRootsCard.vue'
 import {
   sourceOptions,
@@ -258,6 +274,7 @@ import { ElMessage } from 'element-plus'
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
 const POS_OPTIONS = ['n.', 'v.', 'adj.', 'adv.', 'prep.', 'conj.', 'pron.', 'num.', 'phr.']
+const router = useRouter()
 
 const words = ref([])
 const total = ref(0)
@@ -276,7 +293,9 @@ const examplePlayingId = ref(null)
 const rootsOpenId = ref(null)
 const familiarIds = ref(new Set())
 const familiarCount = ref(0)
-const hideFamiliar = ref(localStorage.getItem('vocab:hide-familiar') === 'true')
+const hideFamiliar = ref(
+  isLoggedIn.value && localStorage.getItem('vocab:hide-familiar') === 'true'
+)
 
 const kicker = computed(() => `VOCABULARY · ${total.value} WORDS`)
 
@@ -328,7 +347,7 @@ const loadWords = async () => {
     letter: letter.value || undefined,
     dedup: dedup.value,
     sources: selectedSources.value.length ? selectedSources.value.join('\u0001') : undefined,
-    exclude_familiar: hideFamiliar.value || undefined
+    exclude_familiar: (isLoggedIn.value && hideFamiliar.value) || undefined
   }
   try {
     const { data } = await searchWords(params)
@@ -363,6 +382,10 @@ const onSourcesChange = (list) => {
 }
 
 const loadFamiliar = async () => {
+  if (!isLoggedIn.value) {
+    familiarIds.value = new Set()
+    return
+  }
   try {
     const { data } = await getMarks('familiar')
     familiarIds.value = new Set(data.map(item => item.word_id))
@@ -371,7 +394,15 @@ const loadFamiliar = async () => {
   }
 }
 
+const requireLogin = () => {
+  if (isLoggedIn.value) return true
+  ElMessage.info('登录后可标记熟词')
+  router.push({ path: '/login', query: { redirect: '/' } })
+  return false
+}
+
 const toggleFamiliar = async (row) => {
+  if (!requireLogin()) return
   const marked = familiarIds.value.has(row.id)
   if (!marked && hideFamiliar.value) {
     await markAndHide(row)
@@ -400,6 +431,10 @@ const reload = () => {
 }
 
 const loadMarkCounts = async () => {
+  if (!isLoggedIn.value) {
+    familiarCount.value = 0
+    return
+  }
   try {
     const { data } = await getMarkCounts()
     familiarCount.value = data.familiar
@@ -472,6 +507,7 @@ const stopPlaying = () => {
 }
 
 const toggleHideFamiliar = () => {
+  if (!requireLogin()) return
   hideFamiliar.value = !hideFamiliar.value
   localStorage.setItem('vocab:hide-familiar', String(hideFamiliar.value))
   stopPlaying()
@@ -521,6 +557,15 @@ const playMode = ref(localStorage.getItem('vocab:play-mode') || 'en')
 const playInterval = ref(Number(localStorage.getItem('vocab:play-interval')) || 1.5)
 watch(playMode, v => localStorage.setItem('vocab:play-mode', v))
 watch(playInterval, v => localStorage.setItem('vocab:play-interval', String(v)))
+
+const playIntervalLabel = computed(
+  () => (Math.round(playInterval.value * 10) / 10).toFixed(1)
+)
+
+const bumpInterval = (delta) => {
+  const next = Math.round((playInterval.value + delta) * 10) / 10
+  playInterval.value = Math.min(10, Math.max(0.5, next))
+}
 
 const playing = ref(false)
 let playTimer = null
@@ -892,7 +937,8 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 32px;
+  height: auto;
+  min-height: 32px;
 }
 
 .play-controls :deep(.el-radio-button__inner) {
@@ -906,20 +952,69 @@ onBeforeUnmount(() => {
   box-shadow: -1px 0 0 0 var(--accent);
 }
 
-.interval-input {
-  width: 84px;
-}
-
-.ctrl-right :deep(.interval-input .el-input__wrapper) {
-  min-height: 32px;
+.interval-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  padding: 3px 4px;
+  background: var(--card);
+  border: 1px solid var(--soft);
   border-radius: 999px;
-  box-shadow: inset 0 0 0 1px var(--soft);
+  box-shadow: var(--shadow);
 }
 
-.interval-unit {
-  font-size: 12px;
+.interval-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
   color: var(--muted);
-  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.16s, background 0.16s, transform 0.1s;
+}
+
+.interval-arrow svg {
+  width: 7px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.interval-arrow:hover {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.interval-arrow:active {
+  transform: scale(0.9);
+}
+
+.interval-value {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 2px;
+  min-width: 34px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.interval-value span {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
 }
 
 .count {

@@ -11,7 +11,17 @@ from fastapi.responses import FileResponse
 
 from . import config
 from .database import init_db
-from .routers import words, lists, quiz, files, marks, import_pdf
+from .routers import (
+    words,
+    lists,
+    quiz,
+    files,
+    marks,
+    import_pdf,
+    auth,
+    admin,
+    practice,
+)
 
 app = FastAPI(title="vocab-hub", version="1.0.0")
 
@@ -40,6 +50,9 @@ async def cache_headers(request, call_next):
         response.headers["Cache-Control"] = "no-cache"
     return response
 
+app.include_router(auth.router)
+app.include_router(admin.router)
+app.include_router(practice.router)
 app.include_router(lists.router)
 app.include_router(words.router)
 app.include_router(quiz.router)

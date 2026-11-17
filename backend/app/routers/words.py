@@ -10,6 +10,8 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from ..database import get_db
+from ..deps import get_optional_user, require_admin
+from ..models import User
 from .. import config, crud
 from ..schemas import (
     BatchDeleteIn,
@@ -50,6 +52,7 @@ def list_words(
     roots: str = Query(None, description="has / none — filter by structured roots"),
     exclude_familiar: bool = Query(False, description="Exclude words marked as familiar"),
     db: Session = Depends(get_db),
+    user: User | None = Depends(get_optional_user),
 ):
     nums = None
     if list_nos:
@@ -59,7 +62,8 @@ def list_words(
         # frontend joins file names with \u0001 to avoid issues with commas in names
         srcs = [x for x in sources.split("\u0001") if x]
     items, total = crud.list_words(
-        db, nums, search, page, page_size, dedup, letter, srcs, examples, exclude_familiar, roots
+        db, nums, search, page, page_size, dedup, letter, srcs, examples,
+        exclude_familiar, roots, user.id if user else None
     )
     return WordListResponse(
         total=total,
@@ -80,6 +84,7 @@ def missing_examples_count(
     sources: str = Query(None),
     letter: str = Query(None, max_length=1),
     db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
 ):
     srcs = [x for x in sources.split("\u0001") if x] if sources else None
     count = crud.count_missing_examples(
@@ -94,6 +99,7 @@ def example_stats(
     sources: str = Query(None),
     letter: str = Query(None, max_length=1),
     db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
 ):
     srcs = [x for x in sources.split("\u0001") if x] if sources else None
     return crud.example_stats(
@@ -102,7 +108,7 @@ def example_stats(
 
 
 @router.get("/local-model")
-def local_model():
+def local_model(_admin: User = Depends(require_admin)):
     """Report whether the LM Studio OpenAI-compatible server is reachable."""
     return local_model_status()
 
@@ -112,13 +118,17 @@ def roots_stats(
     search: str = Query(None),
     sources: str = Query(None),
     db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
 ):
     srcs = [x for x in sources.split("\u0001") if x] if sources else None
     return crud.roots_stats(db, search=search or None, sources=srcs)
 
 
 @router.post("/roots/parse", response_model=RootsData)
-def parse_roots(payload: RootsParseIn):
+def parse_roots(
+    payload: RootsParseIn,
+    _admin: User = Depends(require_admin),
+):
     """Preview a structured breakdown without writing it to the database."""
     word = (payload.word or "").strip()
     if not word:
@@ -128,7 +138,11 @@ def parse_roots(payload: RootsParseIn):
 
 
 @router.post("/fill-roots")
-def fill_roots(payload: FillRootsIn, db: Session = Depends(get_db)):
+def fill_roots(
+    payload: FillRootsIn,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
     """Fill structured roots for a small batch of words."""
     limit = max(1, min(payload.limit, 20))
     provider = payload.provider if payload.provider in ("auto", "builtin", "local") else "auto"
@@ -200,7 +214,10 @@ def fill_roots(payload: FillRootsIn, db: Session = Depends(get_db)):
 
 
 @router.post("/lookup", response_model=WordLookupOut)
-def lookup_word(payload: WordLookupIn):
+def lookup_word(
+    payload: WordLookupIn,
+    _admin: User = Depends(require_admin),
+):
     """Auto-fill all available fields for a single word.
 
     ipa / pos / cn always come from Youdao's online dictionary.
@@ -252,7 +269,11 @@ def lookup_word(payload: WordLookupIn):
 
 
 @router.post("", response_model=WordOut, status_code=201)
-def create_word(payload: WordUpsert, db: Session = Depends(get_db)):
+def create_word(
+    payload: WordUpsert,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
     if not payload.word.strip():
         raise HTTPException(status_code=400, detail="单词不能为空")
     w = crud.create_word(db, payload.model_dump())
@@ -260,7 +281,12 @@ def create_word(payload: WordUpsert, db: Session = Depends(get_db)):
 
 
 @router.put("/{word_id}", response_model=WordOut)
-def update_word(word_id: int, payload: WordUpsert, db: Session = Depends(get_db)):
+def update_word(
+    word_id: int,
+    payload: WordUpsert,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
     w = crud.get_word(db, word_id)
     if not w:
         raise HTTPException(status_code=404, detail="Word not found")
@@ -271,13 +297,20 @@ def update_word(word_id: int, payload: WordUpsert, db: Session = Depends(get_db)
 
 
 @router.post("/batch-delete")
-def batch_delete_words(payload: BatchDeleteIn, db: Session = Depends(get_db)):
+def batch_delete_words(
+    payload: BatchDeleteIn,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
     deleted = crud.delete_words(db, payload.ids)
     return {"deleted": deleted}
 
 
 @router.post("/backfill-ipa")
-def backfill_ipa(db: Session = Depends(get_db)):
+def backfill_ipa(
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
     """Fill empty phonetic transcriptions in the background."""
     from ..models import Word
     from ..services.phonetic import backfill_missing_ipa
@@ -305,7 +338,11 @@ def _run_ipa_backfill(fn):
 
 
 @router.post("/fill-examples")
-def fill_examples(payload: FillExamplesIn, db: Session = Depends(get_db)):
+def fill_examples(
+    payload: FillExamplesIn,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
     limit = max(1, min(payload.limit, 50))
     filters = (
         payload.ids or None,
@@ -383,6 +420,7 @@ def regenerate_example(
     word_id: int,
     provider: str = Query("local", description="local / api"),
     db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
 ):
     """Regenerate the example sentence of a single word (overwrites existing)."""
     w = crud.get_word(db, word_id)
@@ -418,14 +456,22 @@ def regenerate_example(
 
 
 @router.post("/{word_id}/clear-example")
-def clear_example(word_id: int, db: Session = Depends(get_db)):
+def clear_example(
+    word_id: int,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
     if not crud.clear_example(db, word_id):
         raise HTTPException(status_code=404, detail="单词不存在")
     return {"ok": True}
 
 
 @router.delete("/{word_id}", status_code=204)
-def delete_word(word_id: int, db: Session = Depends(get_db)):
+def delete_word(
+    word_id: int,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
     w = crud.get_word(db, word_id)
     if not w:
         raise HTTPException(status_code=404, detail="Word not found")

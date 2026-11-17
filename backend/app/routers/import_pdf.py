@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session
 
 from .. import config, crud
 from ..database import get_db
+from ..deps import require_admin
+from ..models import User
 from ..schemas import ImportCommit
 from ..services.audio import generate_missing_audio, generate_missing_example_audio
 from ..services.pdf_import import parse_pdf, validate_entry
@@ -58,6 +60,7 @@ async def preview_pdf(
     request: Request,
     file_name: str = Query("import.pdf"),
     db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
 ):
     data = await request.body()
     if not data:
@@ -127,7 +130,11 @@ async def preview_pdf(
 
 
 @router.post("/pdf/commit")
-def commit_pdf(payload: ImportCommit, db: Session = Depends(get_db)):
+def commit_pdf(
+    payload: ImportCommit,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
     if not TOKEN_RE.match(payload.token or ""):
         raise HTTPException(status_code=400, detail="无效的上传标识")
     tmp_path = os.path.join(TMP_DIR, f"{payload.token}.pdf")

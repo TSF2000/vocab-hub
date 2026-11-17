@@ -27,7 +27,13 @@ from sqlalchemy.orm import sessionmaker
 
 from app import config
 from app.database import Base
-from app.models import Word, WordMark
+from app.models import (
+    PracticeQuestion,
+    PracticeSession,
+    User,
+    Word,
+    WordMark,
+)
 
 BATCH_SIZE = 200
 
@@ -115,18 +121,34 @@ def main() -> None:
     session = sessionmaker(bind=engine)()
 
     try:
+        users = read_sqlite(args.sqlite, "users", User)
         words = read_sqlite(args.sqlite, "words", Word)
         marks = read_sqlite(args.sqlite, "word_marks", WordMark)
-        print(f"读取 SQLite：words {len(words)} 行，word_marks {len(marks)} 行")
+        sessions = read_sqlite(args.sqlite, "practice_sessions", PracticeSession)
+        questions = read_sqlite(args.sqlite, "practice_questions", PracticeQuestion)
+        print(
+            f"读取 SQLite：users {len(users)} 行，words {len(words)} 行，"
+            f"word_marks {len(marks)} 行，practice_sessions {len(sessions)} 行，"
+            f"practice_questions {len(questions)} 行"
+        )
 
+        u_new, u_upd = upsert(session, User, users, ["id"])
         w_new, w_upd = upsert(session, Word, words, ["id"])
-        m_new, m_upd = upsert(session, WordMark, marks, ["word_id", "kind"])
-        print(f"words       新增 {w_new}，更新 {w_upd}")
-        print(f"word_marks  新增 {m_new}，更新 {m_upd}")
+        for mark in marks:
+            mark.setdefault("user_id", 0)
+        m_new, m_upd = upsert(session, WordMark, marks, ["user_id", "word_id", "kind"])
+        s_new, s_upd = upsert(session, PracticeSession, sessions, ["id"])
+        q_new, q_upd = upsert(session, PracticeQuestion, questions, ["id"])
+        print(f"users              新增 {u_new}，更新 {u_upd}")
+        print(f"words              新增 {w_new}，更新 {w_upd}")
+        print(f"word_marks         新增 {m_new}，更新 {m_upd}")
+        print(f"practice_sessions  新增 {s_new}，更新 {s_upd}")
+        print(f"practice_questions 新增 {q_new}，更新 {q_upd}")
 
         total_words = session.query(Word).count()
         total_marks = session.query(WordMark).count()
         print(f"MySQL 当前合计：words {total_words} 行，word_marks {total_marks} 行")
+        print("登录令牌不会迁移，用户需要在目标环境重新登录。")
         print("音频文件和导入资料仍在原目录，未复制。")
     finally:
         session.close()

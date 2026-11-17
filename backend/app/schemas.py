@@ -286,3 +286,55 @@ class RootsStatsOut(BaseModel):
     total: int = 0
     with_roots: int = 0
     missing: int = 0
+
+
+# ---------------------------------------------------------------- accounts
+
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+
+class PasswordChangeIn(BaseModel):
+    old_password: str
+    new_password: str
+
+
+class UserOut(BaseModel):
+    id: int
+    username: str
+    role: str = "user"
+    created_at: str = ""
+    last_login_at: str = ""
+    password_changed_at: str = ""
+    deleted_at: str = ""
+
+    class Config:
+        from_attributes = True
+
+
+class AdminUserCreate(BaseModel):
+    username: str
+    role: str = "user"
+
+
+# ---------------------------------------------------------------- practice sessions
+
+class PracticeStartIn(BaseModel):
+    mode: str = "mix"  # mix | en2zh | zh2en
+    count: int = 20
+    sources: list[str] = []
+    list_nos: list[int] = []
+    exclude_familiar: bool = False
+    only_wrong: bool = False
+    force: bool = False
+
+
+class PracticeAnswerIn(BaseModel):
+    position: int
+    selected_idx: int
+    elapsed_seconds: int = 0
+
+
+class PracticeAdvanceIn(BaseModel):
+    position: int

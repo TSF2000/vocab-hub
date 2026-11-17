@@ -5,7 +5,60 @@ const api = axios.create({
   timeout: 30000
 })
 
+api.interceptors.response.use(
+  response => response,
+  error => {
+    const status = error?.response?.status
+    const url = error?.config?.url || ''
+    const isAuthProbe = url.includes('/auth/me') || url.includes('/auth/login')
+    if (status === 401 && !isAuthProbe && !window.location.pathname.startsWith('/login')) {
+      const redirect = encodeURIComponent(window.location.pathname + window.location.search)
+      window.location.assign(`/login?redirect=${redirect}`)
+    }
+    return Promise.reject(error)
+  }
+)
+
 export default api
+
+// Auth
+export const login = (username, password) =>
+  api.post('/auth/login', { username, password })
+
+export const logout = () => api.post('/auth/logout')
+
+export const getMe = () => api.get('/auth/me')
+
+export const changePassword = (oldPassword, newPassword) =>
+  api.post('/auth/password', { old_password: oldPassword, new_password: newPassword })
+
+// Admin accounts
+export const getAdminUsers = (includeDeleted = false) =>
+  api.get('/admin/users', { params: { include_deleted: includeDeleted } })
+
+export const createAdminUser = (data) => api.post('/admin/users', data)
+
+export const deleteAdminUser = (id) => api.delete(`/admin/users/${id}`)
+
+// Practice sessions (server authoritative)
+export const startPracticeSession = (data) => api.post('/practice/sessions', data)
+
+export const getActivePracticeSession = () => api.get('/practice/sessions/active')
+
+export const submitPracticeAnswer = (sessionId, data) =>
+  api.post(`/practice/sessions/${sessionId}/answers`, data)
+
+export const advancePracticeSession = (sessionId, data) =>
+  api.post(`/practice/sessions/${sessionId}/advance`, data)
+
+export const abandonPracticeSession = (sessionId) =>
+  api.post(`/practice/sessions/${sessionId}/abandon`)
+
+export const getPracticeSessions = (params) => api.get('/practice/sessions', { params })
+
+export const getPracticeSession = (id) => api.get(`/practice/sessions/${id}`)
+
+export const deletePracticeSession = (id) => api.delete(`/practice/sessions/${id}`)
 
 // Word APIs
 export const getLists = () => api.get('/lists')

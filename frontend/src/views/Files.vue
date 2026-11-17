@@ -24,7 +24,7 @@
         <div class="file-actions">
           <button class="btn" @click="previewFile(f)">预览</button>
           <button class="btn solid" @click="downloadFile(f)">下载</button>
-          <button class="btn danger" @click="openDelete(f)">删除</button>
+          <button v-if="isAdmin" class="btn danger" @click="openDelete(f)">删除</button>
         </div>
       </article>
 
@@ -66,6 +66,7 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { getFiles, getSources, deleteFile } from '../api'
+import { isAdmin } from '../composables/auth'
 import { ElMessage } from 'element-plus'
 
 const files = ref([])

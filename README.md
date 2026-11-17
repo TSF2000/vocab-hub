@@ -138,11 +138,22 @@ vocab-hub/
 | 前缀 | 模块 | 说明 |
 |---|---|---|
 | `/api/words` | `words.py` | 单词 CRUD、分页筛选、随机取词、自动填充、音频、例句和词根处理 |
-| `/api/quiz` | `quiz.py` | 根据来源、List、熟词和错题条件生成练习题 |
-| `/api/marks` | `marks.py` | 熟词/错题标记、计数、移出和清空 |
+| `/api/auth` | `auth.py` | 登录、登出、当前账号、修改密码 |
+| `/api/admin/users` | `admin.py` | 管理员创建账号、账号列表、逻辑删除 |
+| `/api/practice/*` | `practice.py` | 服务端练习会话、逐题作答、恢复、历史与删除 |
+| `/api/quiz` | `quiz.py` | 旧出题接口，保留一个版本周期；新前端不再调用 |
+| `/api/marks` | `marks.py` | 熟词/错题标记、计数、移出和清空（按账号隔离） |
 | `/api/lists` | `lists.py` | List 编号及词数 |
-| `/api/files` | `files.py` | 原始资料列表、预览、下载和删除 |
-| `/api/import/pdf` | `import_pdf.py` | PDF 上传预览与确认入库 |
+| `/api/files` | `files.py` | 原始资料列表、预览、下载（公开）和删除（仅管理员） |
+| `/api/import/pdf` | `import_pdf.py` | PDF 上传预览与确认入库（仅管理员） |
+
+权限分三层：
+
+- 游客：浏览词库、查看单词详情、播放发音、浏览和下载资料文件。
+- 普通用户：游客能力 + 翻译练习、熟词/错题、练习历史、修改自己的密码。
+- 管理员：普通用户能力 + 账号管理、词库增删改、例句/词根生成、PDF 导入、删除文件。
+
+管理员仍只能查看自己的熟词、错题和练习历史。
 
 FastAPI 自动接口文档：`http://localhost:8000/docs`。
 
@@ -151,14 +162,29 @@ FastAPI 自动接口文档：`http://localhost:8000/docs`。
 ### 数据表
 
 - `words`：保存 List、顺序、单词、音标、词性、释义、词根、同族词、例句和来源文件。
-- `word_marks`：保存熟词（`familiar`）和错题（`wrong`）标记；错题同时记录错误次数和时间。
+- `word_marks`：保存熟词（`familiar`）和错题（`wrong`）标记，按 `user_id` 隔离；错题同时记录错误次数和时间。
+- `users`：登录账号、角色（`admin` / `user`）、密码哈希与逻辑删除时间。
+- `auth_tokens`：服务端登录令牌，只保存令牌的 SHA-256，登出或改密时吊销。
+- `practice_sessions`：每次练习的会话级结果，包含完成/放弃/中断状态、题量、正确数、用时和词表范围。
+- `practice_questions`：会话内每道题（含错题重练）的选项、作答与对错明细，是跨设备续练的唯一事实源。
+
+### 账号与初始管理员
+
+首次启动且 `users` 表为空时，后端会自动创建管理员：
+
+- 用户名：`admin`（可用环境变量 `VOCAB_ADMIN_USERNAME` 覆盖）
+- 密码：`123456`
+
+登录后请立即通过右上角账号菜单修改密码。账号只能由管理员在“词库管理 → 账号管理”中创建，初始密码统一为 `123456`；本期没有自助注册。
+
+旧版本的全局熟词/错题会在首次升级时自动归到第一个管理员账号，其他账号从空熟词本/错题本开始。逻辑删除账号只禁止登录并保留数据，不提供恢复。
 
 ### 启动时自动执行
 
 后端启动时会：
 
 1. 创建 `backend/data/`；未配置 `VOCAB_DB_URL` 时创建 SQLite 数据库（不存在时）。
-2. 自动建表，并执行当前代码中的轻量字段升级。
+2. 自动建表，并执行当前代码中的轻量字段升级（含 `word_marks.user_id` 与唯一约束重建、管理员引导、旧标记归属）。
 3. 启动后台线程，为缺失内容生成音频。
 4. 启动后台线程，通过在线词典补全缺失音标。
 
@@ -183,7 +209,7 @@ VOCAB_DB_URL=mysql+pymysql://root:你的密码@127.0.0.1:3306/vocab_hub?charset=
 $env:VOCAB_DB_URL = "mysql+pymysql://root:你的密码@127.0.0.1:3306/vocab_hub?charset=utf8mb4"
 ```
 
-3. 启动后端。首次启动会自动创建 `words` 和 `word_marks` 表，字符集为 `utf8mb4`。
+3. 启动后端。首次启动会自动创建 `words`、`word_marks`、`users`、`auth_tokens`、`practice_sessions`、`practice_questions` 表，字符集为 `utf8mb4`，并创建初始管理员 `admin / 123456`。
 
 存量 SQLite 数据通过迁移脚本导入 MySQL。脚本会自动创建目标库，按主键或唯一键更新已有记录，可重复执行：
 
@@ -208,8 +234,8 @@ python scripts\migrate_sqlite_to_mysql.py --sqlite data\vocab.db --mysql-url "my
 
 | 路径 | 内容 | 是否建议备份 |
 |---|---|---|
-| `backend/data/vocab.db` | 单词、熟词和错题数据（使用 SQLite 时） | 必须 |
-| `vocab_hub` MySQL 库 | 单词、熟词和错题数据（使用 MySQL 时，用 `mysqldump` 备份） | 必须 |
+| `backend/data/vocab.db` | 单词、账号、熟词/错题、练习历史（使用 SQLite 时） | 必须 |
+| `vocab_hub` MySQL 库 | 单词、账号、熟词/错题、练习历史（使用 MySQL 时，用 `mysqldump` 备份） | 必须 |
 | `backend/data/files/` | 导入的原始资料 | 建议 |
 | `backend/audio/word/` | 已生成音频 | 需要离线发音时建议 |
 | `backend/data/tmp_import/` | 未确认的 PDF 预览 | 不需要 |
@@ -306,6 +332,8 @@ cd E:\Projects\vocab-hub\backend
 python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
+首次启动后打开 `http://<服务器地址>:8000`，使用 `admin / 123456` 登录并立即修改密码。登录态使用 HttpOnly Cookie（`vocab_session`，30 天），不需要在浏览器保存令牌。
+
 FastAPI 会：
 
 - 将 `/assets` 映射到 `backend/dist/assets`。
@@ -317,7 +345,9 @@ FastAPI 会：
 
 ## 7. 服务器一键部署
 
-仓库根目录提供两个一键脚本，重复执行即完成更新（拉取代码 → 安装依赖 → 构建前端 → 重启服务）。`backend/data/`、`backend/audio/` 不在 git 中，更新不会覆盖数据库、资料和音频缓存。
+仓库根目录提供两个一键脚本，重复执行即完成更新（拉取代码 → 安装依赖 → 构建前端 → 校验音频缓存 → 重启服务）。`backend/data/`、`backend/audio/` 不在 git 中，更新不会覆盖数据库、资料和音频缓存。
+
+音频缓存校验由 `backend/scripts/check_audio.py` 完成：按词库重新计算应有的单词发音、中文释义和英文例句音频，文件缺失、过小或 MP3 头损坏时删除并用 edge-tts 重新生成。校验只读本地文件，速度很快；只有需要补齐时才联网生成。首次部署若例句音频尚未生成，默认并发 8 大约需要 5–6 分钟（约 900 条），之后每次部署通常只需几秒。
 
 ### Linux（systemd）
 
@@ -340,6 +370,7 @@ sudo bash deploy.sh
 | `VOCAB_DIR` | `/opt/vocab-hub` | 安装目录 |
 | `VOCAB_PORT` | `8000` | 服务端口 |
 | `VOCAB_SERVICE` | `vocab-hub` | systemd 服务名 |
+| `VOCAB_SKIP_AUDIO_CHECK` | 空 | 设为 `1` 跳过部署时的音频校验 |
 
 日常管理：
 
@@ -362,7 +393,7 @@ Set-ExecutionPolicy -Scope Process Bypass -Force
 
 脚本会安装依赖（缺失时尝试 winget 安装）、构建前端、同步 `backend/dist`，并注册名为 `vocab-hub` 的开机自启计划任务，立即启动服务。
 
-可选参数：`-Port 8080`、`-Dir C:\vocab-hub`、`-Branch master`、`-RepoUrl <仓库地址>`。不在仓库目录执行时会自动克隆到 `-Dir`（默认 `C:\ProgramData\vocab-hub`）。
+可选参数：`-Port 8080`、`-Dir C:\vocab-hub`、`-Branch master`、`-RepoUrl <仓库地址>`、`-SkipAudioCheck`。不在仓库目录执行时会自动克隆到 `-Dir`（默认 `C:\ProgramData\vocab-hub`）。
 
 日常管理：
 

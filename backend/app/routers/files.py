@@ -8,6 +8,8 @@ from sqlalchemy.orm import Session
 
 from .. import config, crud
 from ..database import get_db
+from ..deps import require_admin
+from ..models import User
 
 router = APIRouter(prefix="/api/files", tags=["files"])
 
@@ -75,6 +77,7 @@ def delete_file(
     confirm: bool = False,
     with_words: bool = False,
     db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
 ):
     # The UI asks the user to confirm first; the backend requires the same flag
     # so an accidental bare DELETE cannot remove files or words.

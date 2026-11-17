@@ -84,8 +84,149 @@ def _migrate(conn) -> None:
                 )
 
 
+def _word_marks_columns(conn) -> set[str]:
+    return {col["name"] for col in inspect(conn).get_columns("word_marks")}
+
+
+def _word_marks_indexes(conn) -> set[str]:
+    try:
+        return {idx["name"] for idx in inspect(conn).get_indexes("word_marks")}
+    except Exception:
+        return set()
+
+
+def _migrate_word_marks(conn) -> None:
+    """Add user_id and rebuild the unique key as (user_id, word_id, kind).
+
+    SQLite cannot drop a table constraint in place, so the table is rebuilt.
+    MySQL only needs index changes. The function is idempotent.
+    """
+    if "word_marks" not in inspect(conn).get_table_names():
+        return
+
+    tables = set(inspect(conn).get_table_names())
+    if "word_marks_legacy" in tables:
+        # Recover from an interrupted earlier rebuild.
+        if "word_marks" not in tables:
+            conn.execute(text("ALTER TABLE word_marks_legacy RENAME TO word_marks"))
+        elif "user_id" in _word_marks_columns(conn):
+            if conn.dialect.name == "sqlite":
+                conn.execute(
+                    text(
+                        "INSERT OR IGNORE INTO word_marks "
+                        "(user_id, word_id, kind, wrong_count, created_at, last_at) "
+                        "SELECT 0, word_id, kind, wrong_count, created_at, last_at "
+                        "FROM word_marks_legacy"
+                    )
+                )
+            conn.execute(text("DROP TABLE word_marks_legacy"))
+
+    if "user_id" in _word_marks_columns(conn):
+        return
+
+    if conn.dialect.name == "sqlite":
+        conn.execute(text("ALTER TABLE word_marks RENAME TO word_marks_legacy"))
+        conn.execute(
+            text(
+                "CREATE TABLE word_marks ("
+                "id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, "
+                "user_id INTEGER NOT NULL DEFAULT 0, "
+                "word_id INTEGER NOT NULL, "
+                "kind VARCHAR(16) NOT NULL, "
+                "wrong_count INTEGER, "
+                "created_at VARCHAR(32), "
+                "last_at VARCHAR(32), "
+                "CONSTRAINT uq_word_mark_user UNIQUE (user_id, word_id, kind)"
+                ")"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO word_marks (user_id, word_id, kind, wrong_count, created_at, last_at) "
+                "SELECT 0, word_id, kind, wrong_count, created_at, last_at "
+                "FROM word_marks_legacy"
+            )
+        )
+        conn.execute(text("DROP TABLE word_marks_legacy"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_word_marks_user_id ON word_marks (user_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_word_marks_word_id ON word_marks (word_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_word_marks_kind ON word_marks (kind)"))
+        return
+
+    # MySQL / other server databases
+    indexes = _word_marks_indexes(conn)
+    if "uq_word_mark" in indexes:
+        conn.execute(text("ALTER TABLE word_marks DROP INDEX uq_word_mark"))
+    conn.execute(
+        text("ALTER TABLE word_marks ADD COLUMN user_id INT NOT NULL DEFAULT 0")
+    )
+    if "uq_word_mark_user" not in indexes:
+        conn.execute(
+            text(
+                "ALTER TABLE word_marks ADD UNIQUE KEY uq_word_mark_user "
+                "(user_id, word_id, kind)"
+            )
+        )
+    if "ix_word_marks_user_id" not in indexes:
+        conn.execute(
+            text("ALTER TABLE word_marks ADD INDEX ix_word_marks_user_id (user_id)")
+        )
+
+
+def _ensure_admin_and_claim() -> None:
+    """Create the bootstrap administrator and hand legacy marks to it."""
+    from . import config
+    from .models import User, WordMark
+    from .services.auth import INITIAL_PASSWORD, hash_password, now_str
+
+    db = SessionLocal()
+    try:
+        if db.query(User.id).first() is None:
+            admin = User(
+                username=config.ADMIN_USERNAME,
+                password_hash=hash_password(INITIAL_PASSWORD),
+                role="admin",
+                created_at=now_str(),
+            )
+            db.add(admin)
+            db.flush()
+            db.query(WordMark).filter(WordMark.user_id == 0).update(
+                {WordMark.user_id: admin.id}, synchronize_session=False
+            )
+            db.commit()
+            return
+
+        active_admin = (
+            db.query(User)
+            .filter(User.role == "admin", User.deleted_at == "")
+            .order_by(User.id)
+            .first()
+        )
+        if not active_admin:
+            candidate = (
+                db.query(User)
+                .filter(User.deleted_at == "")
+                .order_by(User.id)
+                .first()
+            )
+            if candidate:
+                candidate.role = "admin"
+                db.commit()
+                active_admin = candidate
+
+        if active_admin:
+            db.query(WordMark).filter(WordMark.user_id == 0).update(
+                {WordMark.user_id: active_admin.id}, synchronize_session=False
+            )
+            db.commit()
+    finally:
+        db.close()
+
+
 def init_db():
     from . import models  # noqa: F401
     Base.metadata.create_all(bind=engine)
     with engine.begin() as conn:
         _migrate(conn)
+        _migrate_word_marks(conn)
+    _ensure_admin_and_claim()

@@ -5,34 +5,82 @@
         <router-link to="/" class="logo">vocab-hub</router-link>
         <nav class="nav">
           <router-link to="/" class="nav-link" :class="{ active: $route.path === '/' }">单词学习</router-link>
-          <router-link to="/quiz" class="nav-link" :class="{ active: $route.path === '/quiz' }">翻译练习</router-link>
-          <router-link to="/marks" class="nav-link" :class="{ active: $route.path === '/marks' }">复习本</router-link>
+          <router-link v-if="isLoggedIn" to="/quiz" class="nav-link" :class="{ active: $route.path === '/quiz' }">翻译练习</router-link>
+          <router-link v-if="isLoggedIn" to="/marks" class="nav-link" :class="{ active: $route.path === '/marks' }">复习本</router-link>
+          <router-link v-if="isLoggedIn" to="/history" class="nav-link" :class="{ active: $route.path.startsWith('/history') }">练习历史</router-link>
           <router-link to="/files" class="nav-link" :class="{ active: $route.path === '/files' }">文件下载</router-link>
-          <router-link to="/admin" class="nav-link" :class="{ active: $route.path === '/admin' }">词库管理</router-link>
+          <router-link v-if="isAdmin" to="/admin" class="nav-link" :class="{ active: $route.path === '/admin' }">词库管理</router-link>
         </nav>
-        <div class="theme-switch">
-          <button
-            v-for="t in themes"
-            :key="t.key"
-            class="theme-dot"
-            :class="{ active: theme === t.key }"
-            :style="{ background: t.bg, borderColor: t.accent }"
-            :title="t.name"
-            @click="setTheme(t.key)"
-          >
-            <i :style="{ background: t.accent }"></i>
-          </button>
+        <div class="topbar-right">
+          <el-dropdown v-if="isLoggedIn" trigger="click" @command="onUserCommand">
+            <button class="user-chip">
+              <span>{{ authState.user.username }}</span>
+              <span v-if="isAdmin" class="role-tag">管理员</span>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="password">修改密码</el-dropdown-item>
+                <el-dropdown-item v-if="isAdmin" command="admin">管理后台</el-dropdown-item>
+                <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+          <router-link v-else to="/login" class="login-entry">登录</router-link>
+          <div class="theme-switch">
+            <button
+              v-for="t in themes"
+              :key="t.key"
+              class="theme-dot"
+              :class="{ active: theme === t.key }"
+              :style="{ background: t.bg, borderColor: t.accent }"
+              :title="t.name"
+              @click="setTheme(t.key)"
+            >
+              <i :style="{ background: t.accent }"></i>
+            </button>
+          </div>
         </div>
       </div>
     </header>
     <main class="main">
       <router-view />
     </main>
+
+    <el-dialog v-model="passwordDialog" title="修改密码" width="420px">
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item label="原密码">
+          <el-input v-model="passwordForm.oldPassword" type="password" show-password autocomplete="current-password" />
+        </el-form-item>
+        <el-form-item label="新密码">
+          <el-input v-model="passwordForm.newPassword" type="password" show-password autocomplete="new-password" />
+        </el-form-item>
+        <el-form-item label="确认新密码">
+          <el-input v-model="passwordForm.confirmPassword" type="password" show-password autocomplete="new-password" />
+        </el-form-item>
+        <div class="password-hint">8-64 个字符，至少包含字母和数字。</div>
+      </el-form>
+      <template #footer>
+        <el-button @click="passwordDialog = false">取消</el-button>
+        <el-button type="primary" :loading="passwordSaving" @click="submitPassword">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
+import {
+  authState,
+  isLoggedIn,
+  isAdmin,
+  fetchMe,
+  logoutUser,
+  changeOwnPassword
+} from './composables/auth'
+
+const router = useRouter()
 
 const themes = [
   { key: 'paper', name: '暖纸', bg: '#f6f2ea', accent: '#c04822' },
@@ -60,6 +108,66 @@ const setTheme = (key) => {
     /* ignore */
   }
 }
+
+const passwordDialog = ref(false)
+const passwordSaving = ref(false)
+const passwordForm = ref({ oldPassword: '', newPassword: '', confirmPassword: '' })
+
+const onUserCommand = async (command) => {
+  if (command === 'password') {
+    passwordForm.value = { oldPassword: '', newPassword: '', confirmPassword: '' }
+    passwordDialog.value = true
+    return
+  }
+  if (command === 'admin') {
+    router.push('/admin')
+    return
+  }
+  if (command === 'logout') {
+    await logoutUser()
+    router.push('/login')
+    ElMessage.success('已退出登录')
+  }
+}
+
+const submitPassword = async () => {
+  const form = passwordForm.value
+  if (!form.oldPassword) {
+    ElMessage.warning('请输入原密码')
+    return
+  }
+  if (form.newPassword.length < 8 || form.newPassword.length > 64) {
+    ElMessage.warning('新密码长度需为 8-64 个字符')
+    return
+  }
+  if (!/[A-Za-z]/.test(form.newPassword) || !/\d/.test(form.newPassword)) {
+    ElMessage.warning('新密码需同时包含字母和数字')
+    return
+  }
+  if (form.newPassword !== form.confirmPassword) {
+    ElMessage.warning('两次输入的新密码不一致')
+    return
+  }
+  if (form.newPassword === form.oldPassword) {
+    ElMessage.warning('新密码不能与原密码相同')
+    return
+  }
+  passwordSaving.value = true
+  try {
+    await changeOwnPassword(form.oldPassword, form.newPassword)
+    authState.user = { ...authState.user, password_changed_at: '刚刚' }
+    passwordDialog.value = false
+    ElMessage.success('密码已修改，其他设备需要重新登录')
+  } catch (error) {
+    ElMessage.error(error?.response?.data?.detail || '修改密码失败')
+  } finally {
+    passwordSaving.value = false
+  }
+}
+
+onMounted(() => {
+  if (!authState.ready) fetchMe()
+})
 </script>
 
 <style>
@@ -229,8 +337,62 @@ body {
   font-weight: 600;
 }
 
-.theme-switch {
+.topbar-right {
   margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.user-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--soft);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.user-chip:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.role-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.login-entry {
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.login-entry:hover {
+  opacity: 0.9;
+}
+
+.password-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.theme-switch {
   display: flex;
   gap: 9px;
 }
@@ -579,8 +741,11 @@ button:focus-visible {
   }
 
   .theme-switch {
-    margin-left: auto;
     gap: 7px;
+  }
+
+  .topbar-right {
+    gap: 8px;
   }
 
   .theme-dot {

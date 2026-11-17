@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
-"""Study marks: familiar words and wrong answers."""
+"""Study marks: familiar words and wrong answers, scoped by account."""
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from .. import crud
 from ..database import get_db
+from ..deps import require_user
+from ..models import User
 from ..schemas import MarkCounts, MarkOut
 
 router = APIRouter(prefix="/api/marks", tags=["marks"])
@@ -43,44 +45,70 @@ def _to_out(mark, word) -> MarkOut:
 
 
 @router.get("/counts", response_model=MarkCounts)
-def mark_counts(db: Session = Depends(get_db)):
-    return MarkCounts(**crud.mark_counts(db))
+def mark_counts(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user),
+):
+    return MarkCounts(**crud.mark_counts(db, user.id))
 
 
 @router.post("/wrong/clear")
-def clear_wrong(db: Session = Depends(get_db)):
-    return {"removed": crud.clear_marks(db, "wrong")}
+def clear_wrong(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user),
+):
+    return {"removed": crud.clear_marks(db, "wrong", user.id)}
 
 
 @router.post("/import")
-def import_wrong(payload: MarkImport, db: Session = Depends(get_db)):
+def import_wrong(
+    payload: MarkImport,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user),
+):
     """One-time migration from the old localStorage wrong-answer list."""
     added = 0
     for word_id in payload.ids:
         if not crud.get_word(db, word_id):
             continue
-        if not crud.get_mark(db, word_id, "wrong"):
-            crud.add_mark(db, word_id, "wrong", increment=True)
+        if not crud.get_mark(db, word_id, "wrong", user.id):
+            crud.add_mark(db, word_id, "wrong", increment=True, user_id=user.id)
             added += 1
     return {"added": added}
 
 
 @router.get("", response_model=list[MarkOut])
-def list_marks(kind: str = Query("wrong"), db: Session = Depends(get_db)):
+def list_marks(
+    kind: str = Query("wrong"),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user),
+):
     _check_kind(kind)
-    return [_to_out(mark, word) for mark, word in crud.list_marks(db, kind)]
+    return [_to_out(mark, word) for mark, word in crud.list_marks(db, kind, user.id)]
 
 
 @router.post("/{kind}/{word_id}")
-def add_mark(kind: str, word_id: int, db: Session = Depends(get_db)):
+def add_mark(
+    kind: str,
+    word_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user),
+):
     _check_kind(kind)
     if not crud.get_word(db, word_id):
         raise HTTPException(status_code=404, detail="Word not found")
-    mark = crud.add_mark(db, word_id, kind, increment=(kind == "wrong"))
+    mark = crud.add_mark(
+        db, word_id, kind, increment=(kind == "wrong"), user_id=user.id
+    )
     return {"ok": True, "kind": kind, "word_id": word_id, "wrong_count": mark.wrong_count or 0}
 
 
 @router.delete("/{kind}/{word_id}", status_code=204)
-def remove_mark(kind: str, word_id: int, db: Session = Depends(get_db)):
+def remove_mark(
+    kind: str,
+    word_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_user),
+):
     _check_kind(kind)
-    crud.remove_mark(db, word_id, kind)
+    crud.remove_mark(db, word_id, kind, user.id)

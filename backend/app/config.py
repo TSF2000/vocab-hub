@@ -50,6 +50,9 @@ LOCAL_LLM_MAX_WORKERS = 2
 HOST = "0.0.0.0"
 PORT = 8000
 
+# Bootstrap administrator (created only when the users table is empty)
+ADMIN_USERNAME = os.environ.get("VOCAB_ADMIN_USERNAME", "admin")
+
 # CORS
 CORS_ORIGINS = [
     "http://localhost:5173",

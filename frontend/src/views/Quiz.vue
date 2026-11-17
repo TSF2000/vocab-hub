@@ -8,16 +8,16 @@
 
     <!-- 练习中心 -->
     <section v-if="!started" class="panel">
-      <div v-if="savedSession" class="resume-banner">
+      <div v-if="activeSession" class="resume-banner">
         <div class="resume-copy">
           <div class="resume-title">上次练习未完成</div>
-          <div class="resume-meta">已答对 {{ savedSession.correctCount }} 题，可从当前进度继续</div>
+          <div class="resume-meta">{{ resumeMeta }}</div>
         </div>
         <div class="resume-actions">
-          <button class="btn primary" @click="resumeSavedQuiz">
+          <button class="btn primary" @click="resumeActive">
             继续上次练习（{{ resumeLabel }}）
           </button>
-          <button class="btn" @click="discardSavedQuiz">放弃进度</button>
+          <button class="btn" @click="discardActive">放弃进度</button>
         </div>
       </div>
 
@@ -169,7 +169,7 @@
             :title="isCurrentFamiliar ? '点击取消标熟' : '加入熟词本，下次练习不再出现'"
             @click="toggleFamiliar"
           >{{ isCurrentFamiliar ? '✓ 已熟' : '标熟' }}</button>
-          <button class="btn primary" @click="next">下一题</button>
+          <button class="btn primary" :disabled="submitting" @click="next">下一题</button>
         </div>
         <div v-if="rootsOpen" class="roots-block" @click.stop>
           <WordRootsCard v-bind="rootsProps(current)" />
@@ -180,11 +180,15 @@
     <!-- 结果页 -->
     <section v-else class="panel result-panel">
       <div class="kicker">RESULT</div>
-      <div class="score">{{ correctCount }}<span>/ {{ originalTotal }}</span></div>
-      <div class="score-label">正确率 {{ Math.round(correctCount / originalTotal * 100) }}%</div>
-      <div v-if="wrongList.length" class="score-wrong">错题 {{ wrongList.length }} 题，已记入错题本</div>
-      <div v-if="wrongList.length" class="score-retry">本轮错题已完成 3 次重练（重练不计分）</div>
+      <div class="score">{{ resultSummary?.correct_count ?? correctCount }}<span>/ {{ resultSummary?.question_count ?? originalTotal }}</span></div>
+      <div class="score-label">正确率 {{ resultAccuracy }}%</div>
+      <div v-if="resultSummary?.duration_seconds !== undefined" class="score-label">
+        用时 {{ formatDuration(resultSummary.duration_seconds) }}
+      </div>
+      <div v-if="resultSummary?.wrong_count" class="score-wrong">错题 {{ resultSummary.wrong_count }} 题，已记入错题本</div>
+      <div v-if="resultSummary?.wrong_count" class="score-retry">本轮错题已完成 3 次重练（重练不计分）</div>
       <div class="actions center">
+        <button v-if="resultSummary?.id" class="btn" @click="viewDetail">查看本次详情</button>
         <button class="btn primary" @click="backToConfig">返回练习中心</button>
       </div>
     </section>
@@ -193,15 +197,20 @@
 
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { useRouter } from 'vue-router'
 import {
-  generateQuiz,
   getWordAudio,
   getExampleAudio,
   getMarkCounts,
   getMarks,
   addMark,
   removeMark,
-  importWrongMarks
+  importWrongMarks,
+  startPracticeSession,
+  getActivePracticeSession,
+  submitPracticeAnswer,
+  advancePracticeSession,
+  abandonPracticeSession
 } from '../api'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -211,8 +220,9 @@ import {
   saveSelectedSources,
   loadSourceOptions
 } from '../composables/sourceFilter'
-import { readQuizSession, writeQuizSession, clearQuizSession } from '../composables/quizSession'
 import WordRootsCard from '../components/WordRootsCard.vue'
+
+const router = useRouter()
 
 const MODES = [
   { key: 'mix', glyph: '⇄', name: '混合', desc: '英→中 / 中→英 随机' },
@@ -230,6 +240,7 @@ const COUNTS = [
 const mode = ref('mix')
 const count = ref(20)
 const loading = ref(false)
+const submitting = ref(false)
 const excludeFamiliar = ref(true)
 const onlyWrong = ref(false)
 const familiarCount = ref(0)
@@ -240,18 +251,24 @@ const currentIdx = ref(0)
 const selectedIdx = ref(-1)
 const answered = ref(false)
 const correctCount = ref(0)
-const wrongList = ref([])
 const started = ref(false)
 const familiarIds = ref(new Set())
-const savedSession = ref(null)
+const activeSession = ref(null)
+const activePayload = ref(null)
+const resultSummary = ref(null)
 const rootsOpen = ref(true)
-let storageWarningShown = false
+const sessionId = ref(null)
+const sessionQuestionCount = ref(0)
+
+let questionShownAt = Date.now()
 
 const STORAGE_KEY = 'vocab-hub-wrong'
 
 const current = computed(() => questions.value[currentIdx.value] || {})
 
-const originalTotal = computed(() => questions.value.filter(question => !question.retry).length)
+const originalTotal = computed(() => (
+  sessionQuestionCount.value || questions.value.filter(question => !question.retry).length
+))
 
 const originalQuestionNumber = computed(() => (
   questions.value
@@ -272,18 +289,57 @@ const progressPercent = computed(() => (
 ))
 
 const resumeLabel = computed(() => {
-  const session = savedSession.value
-  if (!session) return ''
-  const question = session.questions[session.currentIdx]
-  if (question?.retry) return `错题重练 · 第 ${question.retryNo} / 3 次`
-  const number = session.questions
-    .slice(0, session.currentIdx + 1)
-    .filter(item => !item.retry).length
-  const total = session.questions.filter(item => !item.retry).length
-  return `第 ${number} / ${total} 题`
+  const payload = activePayload.value
+  if (!payload?.session) return ''
+  const idx = payload.current_position ?? 0
+  const question = payload.questions?.[idx]
+  if (question?.kind === 'retry') return `错题重练 · 第 ${question.retry_no} / 3 次`
+  const number = (payload.questions || [])
+    .slice(0, idx + 1)
+    .filter(item => item.kind !== 'retry').length
+  return `第 ${number} / ${payload.session.question_count} 题`
 })
 
-const wordIdOf = (question) => Number(String(question.id || '').split('-').pop())
+const resumeMeta = computed(() => {
+  const session = activeSession.value
+  if (!session) return ''
+  return `已答 ${session.answered_count} 题 · 答对 ${session.correct_count} 题 · 用时 ${formatDuration(session.duration_seconds)}`
+})
+
+const resultAccuracy = computed(() => {
+  const summary = resultSummary.value
+  if (!summary || !summary.answered_count) return 0
+  return Math.round((summary.correct_count / summary.answered_count) * 100)
+})
+
+const formatDuration = (seconds) => {
+  const total = Number(seconds) || 0
+  const minutes = Math.floor(total / 60)
+  const rest = total % 60
+  if (minutes <= 0) return `${rest} 秒`
+  return `${minutes} 分 ${String(rest).padStart(2, '0')} 秒`
+}
+
+const errorText = (error, fallback) => {
+  const detail = error?.response?.data?.detail
+  if (typeof detail === 'string') return detail
+  if (detail?.message) return detail.message
+  return fallback
+}
+
+const wordIdOf = (question) => {
+  const fromPayload = Number(question.word_id)
+  if (Number.isFinite(fromPayload) && fromPayload > 0) return fromPayload
+  return Number(String(question.id || '').split('-').pop())
+}
+
+const normalizeQuestion = (question) => ({
+  ...question,
+  word_id: wordIdOf(question),
+  retry: question.kind === 'retry',
+  retryNo: question.retry_no || 0,
+  originId: question.origin_id || question.id
+})
 
 const splitKin = (question) => {
   const fromData = question.roots_data?.kin
@@ -309,7 +365,7 @@ const loadCounts = async () => {
     familiarCount.value = data.familiar
     wrongCount.value = data.wrong
   } catch {
-    /* ignore */
+    /* 游客或网络异常时忽略 */
   }
 }
 
@@ -326,7 +382,6 @@ const onSourcesChange = (list) => {
   saveSelectedSources(list)
 }
 
-// Migrate the old localStorage wrong list into the database once.
 const migrateLocalWrong = async () => {
   let saved = null
   try {
@@ -348,7 +403,7 @@ const migrateLocalWrong = async () => {
       await importWrongMarks(ids)
       ElMessage.success(`已把 ${ids.length} 道旧错题迁移到错题本`)
     } catch {
-      return // keep localStorage and retry next time
+      return
     }
   }
   try {
@@ -358,192 +413,158 @@ const migrateLocalWrong = async () => {
   }
 }
 
+const loadActiveSession = async () => {
+  try {
+    const { data } = await getActivePracticeSession()
+    activePayload.value = data.session ? data : null
+    activeSession.value = data.session || null
+  } catch {
+    activePayload.value = null
+    activeSession.value = null
+  }
+}
+
+const applyPayload = (data) => {
+  sessionId.value = data.session.id
+  sessionQuestionCount.value = data.session.question_count || 0
+  activeSession.value = data.session
+  questions.value = (data.questions || []).map(normalizeQuestion)
+  currentIdx.value = data.current_position ?? data.session.current_position ?? 0
+  const question = questions.value[currentIdx.value]
+  answered.value = !!question && question.selected_idx !== null && question.selected_idx !== undefined
+  selectedIdx.value = answered.value ? question.selected_idx : -1
+  correctCount.value = data.session.correct_count || 0
+  wrongCount.value = data.session.wrong_count || 0
+  resultSummary.value = null
+  started.value = true
+  rootsOpen.value = true
+  questionShownAt = Date.now()
+  autoPlayCurrent()
+}
+
 const startQuiz = async () => {
   if (onlyWrong.value && !wrongCount.value) {
     ElMessage.info('错题本为空，先做几道练习吧')
     return
   }
-  if (savedSession.value) {
+  let force = false
+  if (activeSession.value) {
     try {
-      await ElMessageBox.confirm('开始新练习将覆盖上次进度，是否继续？', '开始新练习', {
-        confirmButtonText: '开始新练习',
-        cancelButtonText: '取消',
-        type: 'warning'
-      })
+      await ElMessageBox.confirm(
+        '已有未完成的练习。开始新练习后，旧练习会保留在历史中但不能再继续。是否开始新的练习？',
+        '开始新练习',
+        { confirmButtonText: '开始新的', cancelButtonText: '取消', type: 'warning' }
+      )
+      force = true
     } catch {
       return
     }
   }
   loading.value = true
   try {
-    const { data } = await generateQuiz({
+    const payload = {
       mode: mode.value,
       count: onlyWrong.value ? 0 : count.value,
       exclude_familiar: excludeFamiliar.value,
       only_wrong: onlyWrong.value,
-      sources: selectedSources.value
-    })
-    if (!data.length) {
-      if (selectedSources.value.length) ElMessage.warning('所选文件中没有可用题目')
-      else if (onlyWrong.value) ElMessage.warning('错题本中没有符合范围的单词')
-      else if (excludeFamiliar.value) ElMessage.warning('过滤熟词后没有可用单词')
-      else ElMessage.warning('没有可用题目')
-      return
+      sources: selectedSources.value,
+      force
     }
-    beginWith(data)
-  } catch {
-    ElMessage.error('生成题目失败')
+    let response
+    try {
+      response = await startPracticeSession(payload)
+    } catch (error) {
+      if (error?.response?.status === 409) {
+        await ElMessageBox.confirm(
+          '已有未完成的练习。开始新练习后，旧练习会保留在历史中但不能再继续。是否开始新的练习？',
+          '存在未完成练习',
+          { confirmButtonText: '开始新的', cancelButtonText: '取消', type: 'warning' }
+        )
+        response = await startPracticeSession({ ...payload, force: true })
+      } else {
+        throw error
+      }
+    }
+    activePayload.value = response.data
+    applyPayload(response.data)
+  } catch (error) {
+    if (error !== 'cancel') {
+      ElMessage.error(errorText(error, '开始练习失败'))
+    }
   } finally {
     loading.value = false
   }
 }
 
-const beginWith = (list) => {
-  questions.value = list.map(question => ({
-    ...question,
-    retry: false,
-    retryNo: 0,
-    originId: question.id
-  }))
-  currentIdx.value = 0
-  correctCount.value = 0
-  wrongList.value = []
-  selectedIdx.value = -1
-  answered.value = false
-  rootsOpen.value = true
-  started.value = true
-  storageWarningShown = false
-  persistProgress()
-  autoPlayCurrent()
-}
-
-const persistProgress = () => {
-  if (!started.value || !questions.value.length || currentIdx.value >= questions.value.length) return
-  const snapshot = {
-    version: 1,
-    questions: questions.value,
-    currentIdx: currentIdx.value,
-    selectedIdx: selectedIdx.value,
-    answered: answered.value,
-    correctCount: correctCount.value,
-    wrongQuestionIds: wrongList.value.map(question => question.id),
-    mode: mode.value,
-    count: count.value,
-    excludeFamiliar: excludeFamiliar.value,
-    onlyWrong: onlyWrong.value,
-    sources: [...selectedSources.value]
-  }
-  if (writeQuizSession(snapshot)) {
-    savedSession.value = snapshot
-  } else if (!storageWarningShown) {
-    ElMessage.warning('进度保存失败，本次练习仍可继续')
-    storageWarningShown = true
-  }
-}
-
-const loadSavedProgress = () => {
-  const { status, session } = readQuizSession()
-  if (status === 'valid') {
-    savedSession.value = session
-  } else if (status === 'invalid') {
-    savedSession.value = null
-    ElMessage.warning('上次练习进度无法恢复，已清除')
-  } else if (status === 'unavailable') {
-    savedSession.value = null
-    ElMessage.warning('浏览器存储不可用，本次练习将无法保存进度')
-  } else {
-    savedSession.value = null
-  }
-}
-
-const resumeSavedQuiz = () => {
-  const session = savedSession.value
-  if (!session) return
-  mode.value = session.mode
-  count.value = session.count
-  excludeFamiliar.value = session.excludeFamiliar
-  onlyWrong.value = session.onlyWrong
-  saveSelectedSources(session.sources)
-  questions.value = session.questions
-  currentIdx.value = session.currentIdx
-  selectedIdx.value = session.selectedIdx
-  answered.value = session.answered
-  correctCount.value = session.correctCount
-  rootsOpen.value = true
-  const questionById = new Map(
-    session.questions.filter(question => !question.retry).map(question => [question.id, question])
-  )
-  wrongList.value = session.wrongQuestionIds.map(id => questionById.get(id)).filter(Boolean)
-  started.value = true
-  storageWarningShown = false
-}
-
-const discardSavedQuiz = () => {
-  if (!clearQuizSession()) {
-    ElMessage.error('进度清除失败，请检查浏览器存储设置')
+const resumeActive = async () => {
+  if (!activePayload.value) await loadActiveSession()
+  if (!activePayload.value?.session) {
+    ElMessage.info('没有可继续的练习')
     return
   }
-  savedSession.value = null
-  ElMessage.success('已放弃上次练习进度')
+  applyPayload(activePayload.value)
 }
 
-const recordWrongAnswer = async (question) => {
-  const wordId = wordIdOf(question)
-  if (!Number.isFinite(wordId)) return
+const discardActive = async () => {
+  if (!activeSession.value) return
   try {
-    await addMark('wrong', wordId)
-    loadCounts()
+    await ElMessageBox.confirm('确定放弃上次未完成的练习吗？已答内容会保留在历史中。', '放弃进度', {
+      confirmButtonText: '放弃',
+      cancelButtonText: '取消',
+      type: 'warning'
+    })
   } catch {
-    /* ignore network hiccup */
+    return
+  }
+  try {
+    await abandonPracticeSession(activeSession.value.id)
+    activeSession.value = null
+    activePayload.value = null
+    loadCounts()
+    ElMessage.success('已放弃上次练习')
+  } catch (error) {
+    ElMessage.error(errorText(error, '放弃失败'))
   }
 }
 
-const createRetryQuestion = (question, retryNo) => {
-  const correctOption = question.options[question.answer_idx]
-  const options = [...question.options]
-  for (let i = options.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1))
-    ;[options[i], options[j]] = [options[j], options[i]]
-  }
-  if (options.length > 1 && options.every((option, i) => option === question.options[i])) {
-    options.push(options.shift())
-  }
-  return {
-    ...question,
-    options,
-    answer_idx: options.indexOf(correctOption),
-    retry: true,
-    retryNo,
-    originId: question.originId || question.id
+const insertRetries = (retries) => {
+  const sorted = [...retries].sort((a, b) => a.position - b.position)
+  for (const item of sorted) {
+    const position = Math.max(0, Math.min(item.position, questions.value.length))
+    questions.value.splice(position, 0, normalizeQuestion({
+      ...item.question,
+      kind: 'retry',
+      retry_no: item.retry_no
+    }))
   }
 }
 
-const scheduleRetries = (question) => {
-  let previousIndex = currentIdx.value
-  for (let retryNo = 1; retryNo <= 3; retryNo++) {
-    const gap = 3 + Math.floor(Math.random() * 3)
-    const insertAt = Math.min(previousIndex + gap, questions.value.length)
-    questions.value.splice(insertAt, 0, createRetryQuestion(question, retryNo))
-    previousIndex = insertAt
-  }
-}
-
-const choose = (i) => {
-  if (answered.value) return
-  selectedIdx.value = i
-  answered.value = true
-  const question = current.value
-  const correct = i === question.answer_idx
-  if (!question.retry) {
-    if (correct) {
-      correctCount.value++
-    } else {
-      wrongList.value.push(question)
-      recordWrongAnswer(question)
-      scheduleRetries(question)
+const choose = async (i) => {
+  if (answered.value || submitting.value) return
+  submitting.value = true
+  const position = currentIdx.value
+  const elapsed = Math.max(0, Math.min(600, Math.round((Date.now() - questionShownAt) / 1000)))
+  try {
+    const { data } = await submitPracticeAnswer(sessionId.value, {
+      position,
+      selected_idx: i,
+      elapsed_seconds: elapsed
+    })
+    selectedIdx.value = i
+    answered.value = true
+    const question = current.value
+    question.selected_idx = i
+    question.is_correct = data.is_correct ? 1 : 0
+    if (Array.isArray(data.inserted_retries) && data.inserted_retries.length) {
+      insertRetries(data.inserted_retries)
     }
+    correctCount.value = data.session.correct_count || 0
+    wrongCount.value = data.session.wrong_count || 0
+  } catch (error) {
+    ElMessage.error(errorText(error, '提交答案失败，请重试'))
+  } finally {
+    submitting.value = false
   }
-  persistProgress()
 }
 
 const optionClass = (i) => {
@@ -553,17 +574,32 @@ const optionClass = (i) => {
   return 'is-dim'
 }
 
-const next = () => {
-  currentIdx.value++
-  selectedIdx.value = -1
-  answered.value = false
-  if (currentIdx.value >= questions.value.length) {
-    savedSession.value = null
-    if (!clearQuizSession()) ElMessage.warning('进度清除失败，返回练习中心后可重试')
-  } else {
-    persistProgress()
+const next = async () => {
+  if (!answered.value || submitting.value) return
+  submitting.value = true
+  const position = currentIdx.value
+  try {
+    const { data } = await advancePracticeSession(sessionId.value, { position })
+    if (data.status === 'completed') {
+      resultSummary.value = data.session
+      activeSession.value = null
+      activePayload.value = null
+      currentIdx.value = questions.value.length
+      answered.value = false
+      selectedIdx.value = -1
+      loadCounts()
+    } else {
+      currentIdx.value = data.current_position
+      answered.value = false
+      selectedIdx.value = -1
+      questionShownAt = Date.now()
+      autoPlayCurrent()
+    }
+  } catch (error) {
+    ElMessage.error(errorText(error, '进入下一题失败，请重试'))
+  } finally {
+    submitting.value = false
   }
-  autoPlayCurrent()
 }
 
 let wordAudio = null
@@ -581,7 +617,6 @@ const playWordAudio = (question, { silent = false } = {}) => {
   stopWordAudio()
   wordAudio = new Audio(getWordAudio(wordId))
   wordAudio.play().catch(() => {
-    // 自动发音可能被浏览器自动播放策略拦截，静默失败即可
     if (!silent) ElMessage.warning('音频加载失败')
   })
 }
@@ -615,21 +650,28 @@ const toggleFamiliar = async () => {
   }
 }
 
-// 英译中题（含混合模式中的英译中题）进入时自动读一遍单词
 const autoPlayCurrent = () => {
   if (current.value.type === 'en2zh') playWordAudio(current.value, { silent: true })
 }
 
 const playCurrent = () => playWordAudio(current.value)
 
-const backToConfig = () => {
+const viewDetail = () => {
+  if (resultSummary.value?.id) router.push(`/history/${resultSummary.value.id}`)
+}
+
+const backToConfig = async () => {
   started.value = false
-  loadSavedProgress()
+  resultSummary.value = null
+  questions.value = []
+  currentIdx.value = 0
+  answered.value = false
+  selectedIdx.value = -1
+  await loadActiveSession()
   loadCounts()
   loadFamiliarIds()
 }
 
-// PC only: 1-4 / A-D to choose, Enter for the next question.
 const onKeydown = (e) => {
   if (!started.value || currentIdx.value >= questions.value.length) return
   if (window.innerWidth <= 720) return
@@ -655,7 +697,7 @@ const onKeydown = (e) => {
 
 onMounted(async () => {
   await migrateLocalWrong()
-  loadSavedProgress()
+  await loadActiveSession()
   loadSourceOptions()
   loadCounts()
   loadFamiliarIds()
@@ -667,6 +709,7 @@ onBeforeUnmount(() => {
   stopWordAudio()
 })
 </script>
+
 
 <style scoped>
 .page {

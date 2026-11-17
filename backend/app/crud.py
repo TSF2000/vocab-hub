@@ -81,14 +81,17 @@ def list_words(
     examples: Optional[str] = None,
     exclude_familiar: bool = False,
     roots: Optional[str] = None,
+    user_id: Optional[int] = None,
 ) -> tuple[list[Word], int]:
     q = db.query(Word)
 
     if list_nos:
         q = q.filter(Word.list_no.in_(list_nos))
 
-    if exclude_familiar:
-        familiar_ids = db.query(WordMark.word_id).filter(WordMark.kind == "familiar")
+    if exclude_familiar and user_id is not None:
+        familiar_ids = db.query(WordMark.word_id).filter(
+            WordMark.kind == "familiar", WordMark.user_id == user_id
+        )
         q = q.filter(Word.id.notin_(familiar_ids))
 
     if sources:
@@ -502,16 +505,27 @@ def overwrite_import_word(db: Session, word: Word, data: dict, source: str) -> W
 
 # ---------------------------------------------------------------- marks
 
-def get_mark(db: Session, word_id: int, kind: str) -> Optional[WordMark]:
+def get_mark(db: Session, word_id: int, kind: str, user_id: int = 0) -> Optional[WordMark]:
     return (
         db.query(WordMark)
-        .filter(WordMark.word_id == word_id, WordMark.kind == kind)
+        .filter(
+            WordMark.user_id == user_id,
+            WordMark.word_id == word_id,
+            WordMark.kind == kind,
+        )
         .first()
     )
 
 
-def add_mark(db: Session, word_id: int, kind: str, increment: bool = False) -> WordMark:
-    mark = get_mark(db, word_id, kind)
+def add_mark(
+    db: Session,
+    word_id: int,
+    kind: str,
+    increment: bool = False,
+    user_id: int = 0,
+    commit: bool = True,
+) -> WordMark:
+    mark = get_mark(db, word_id, kind, user_id)
     stamp = now_str()
     if mark:
         if increment:
@@ -519,6 +533,7 @@ def add_mark(db: Session, word_id: int, kind: str, increment: bool = False) -> W
         mark.last_at = stamp
     else:
         mark = WordMark(
+            user_id=user_id,
             word_id=word_id,
             kind=kind,
             wrong_count=1 if increment else 0,
@@ -526,13 +541,16 @@ def add_mark(db: Session, word_id: int, kind: str, increment: bool = False) -> W
             last_at=stamp,
         )
         db.add(mark)
-    db.commit()
-    db.refresh(mark)
+    if commit:
+        db.commit()
+        db.refresh(mark)
+    else:
+        db.flush()
     return mark
 
 
-def remove_mark(db: Session, word_id: int, kind: str) -> bool:
-    mark = get_mark(db, word_id, kind)
+def remove_mark(db: Session, word_id: int, kind: str, user_id: int = 0) -> bool:
+    mark = get_mark(db, word_id, kind, user_id)
     if not mark:
         return False
     db.delete(mark)
@@ -540,30 +558,43 @@ def remove_mark(db: Session, word_id: int, kind: str) -> bool:
     return True
 
 
-def clear_marks(db: Session, kind: str) -> int:
-    count = db.query(WordMark).filter(WordMark.kind == kind).delete()
+def clear_marks(db: Session, kind: str, user_id: int = 0) -> int:
+    count = (
+        db.query(WordMark)
+        .filter(WordMark.kind == kind, WordMark.user_id == user_id)
+        .delete()
+    )
     db.commit()
     return count
 
 
-def list_marks(db: Session, kind: str) -> list[tuple[WordMark, Word]]:
+def list_marks(db: Session, kind: str, user_id: int = 0) -> list[tuple[WordMark, Word]]:
     return (
         db.query(WordMark, Word)
         .join(Word, Word.id == WordMark.word_id)
-        .filter(WordMark.kind == kind)
+        .filter(WordMark.kind == kind, WordMark.user_id == user_id)
         .order_by(WordMark.last_at.desc(), WordMark.id.desc())
         .all()
     )
 
 
-def mark_counts(db: Session) -> dict:
-    rows = db.query(WordMark.kind, func.count(WordMark.id)).group_by(WordMark.kind).all()
+def mark_counts(db: Session, user_id: int = 0) -> dict:
+    rows = (
+        db.query(WordMark.kind, func.count(WordMark.id))
+        .filter(WordMark.user_id == user_id)
+        .group_by(WordMark.kind)
+        .all()
+    )
     counts = {"familiar": 0, "wrong": 0}
     for kind, count in rows:
         counts[kind] = count
     return counts
 
 
-def mark_word_ids(db: Session, kind: str) -> set[int]:
-    rows = db.query(WordMark.word_id).filter(WordMark.kind == kind).all()
+def mark_word_ids(db: Session, kind: str, user_id: int = 0) -> set[int]:
+    rows = (
+        db.query(WordMark.word_id)
+        .filter(WordMark.kind == kind, WordMark.user_id == user_id)
+        .all()
+    )
     return {r[0] for r in rows}
