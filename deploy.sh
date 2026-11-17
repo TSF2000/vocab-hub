@@ -14,9 +14,11 @@
 #   VOCAB_PORT      服务端口，默认 8000
 #   VOCAB_SERVICE   systemd 服务名，默认 vocab-hub
 #   VOCAB_PYTHON    Python 命令，默认 python3
+#   VOCAB_SKIP_AUDIO_CHECK  设为 1 跳过音频缓存校验
 #
-# 重复执行即完成更新：拉取代码 -> 安装依赖 -> 构建前端 -> 重启服务。
+# 重复执行即完成更新：拉取代码 -> 安装依赖 -> 构建前端 -> 校验音频缓存 -> 重启服务。
 # backend/data、backend/audio 不在 git 中，更新不会覆盖数据库、资料和音频缓存。
+# 音频缓存校验会补齐缺失或损坏的单词发音、中文释义和例句语音；首次补齐例句可能耗时数分钟。
 
 set -euo pipefail
 
@@ -168,6 +170,26 @@ cp -R "$APP_DIR/frontend/dist" "$APP_DIR/backend/dist"
 
 if [ "$RUN_USER" != "root" ]; then
     chown -R "$RUN_USER":"$(id -gn "$RUN_USER")" "$APP_DIR/frontend/node_modules" "$APP_DIR/backend/dist" 2>/dev/null || true
+fi
+
+# ---------- 音频缓存校验 ----------
+
+if [ "${VOCAB_SKIP_AUDIO_CHECK:-0}" = "1" ]; then
+    log "跳过音频校验（VOCAB_SKIP_AUDIO_CHECK=1）"
+else
+    log "校验音频缓存（缺失或损坏自动生成，首次补齐例句可能耗时数分钟）"
+    # 读取与 systemd 相同的数据库配置，避免校验脚本回落到默认 SQLite
+    (
+        if [ -f "$ENV_FILE" ]; then
+            set -a
+            . "$ENV_FILE"
+            set +a
+        fi
+        "$APP_DIR/backend/.venv/bin/python" "$APP_DIR/backend/scripts/check_audio.py"
+    ) || warn "音频校验脚本异常退出，已跳过，不影响部署"
+    if [ "$RUN_USER" != "root" ]; then
+        chown -R "$RUN_USER":"$(id -gn "$RUN_USER")" "$APP_DIR/backend/audio" 2>/dev/null || true
+    fi
 fi
 
 # ---------- systemd 服务 ----------

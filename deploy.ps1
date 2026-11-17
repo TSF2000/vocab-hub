@@ -10,8 +10,9 @@ vocab-hub 一键拉取部署脚本（Windows，计划任务开机自启）
     .\deploy.ps1 -Port 8080
     .\deploy.ps1 -RepoUrl https://github.com/TSF2000/vocab-hub.git -Branch master -Dir C:\vocab-hub
 
-重复执行即完成更新：拉取代码 -> 安装依赖 -> 构建前端 -> 重启服务。
+重复执行即完成更新：拉取代码 -> 安装依赖 -> 构建前端 -> 校验音频缓存 -> 重启服务。
 backend\data、backend\audio 不在 git 中，更新不会覆盖数据库、资料和音频缓存。
+音频缓存校验会补齐缺失或损坏的单词发音、中文释义和例句语音；加 -SkipAudioCheck 可跳过。
 #>
 [CmdletBinding()]
 param(
@@ -20,7 +21,8 @@ param(
     [string]$Dir = (Join-Path $env:ProgramData "vocab-hub"),
     [int]$Port = 8000,
     [string]$ServiceName = "vocab-hub",
-    [switch]$RunOnly
+    [switch]$RunOnly,
+    [switch]$SkipAudioCheck
 )
 
 $ErrorActionPreference = "Stop"
@@ -172,6 +174,25 @@ if (Test-Path (Join-Path $backend "dist")) {
     Remove-Item -Recurse -Force (Join-Path $backend "dist")
 }
 Copy-Item -Recurse (Join-Path $frontend "dist") (Join-Path $backend "dist")
+
+# ---------- 音频缓存校验 ----------
+
+if ($SkipAudioCheck) {
+    Write-Step "跳过音频校验（-SkipAudioCheck）"
+}
+else {
+    Write-Step "校验音频缓存（缺失或损坏自动生成）"
+    Push-Location $backend
+    try {
+        & $pythonExe "scripts\check_audio.py"
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warn "音频校验脚本异常退出（$LASTEXITCODE），已跳过，不影响部署"
+        }
+    }
+    finally {
+        Pop-Location
+    }
+}
 
 # ---------- 计划任务 ----------
 

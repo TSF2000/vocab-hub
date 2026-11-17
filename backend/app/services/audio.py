@@ -43,11 +43,11 @@ async def generate_audio(word: str, voice: str = None) -> bool:
         return False
 
 
-async def generate_audio_batch(words: list[str], voice: str = None) -> dict:
+async def generate_audio_batch(words: list[str], voice: str = None, concurrency: int = None) -> dict:
     """Generate audio for multiple words with concurrency control.
     Returns {word: success_bool}.
     """
-    sem = asyncio.Semaphore(config.TTS_CONCURRENCY)
+    sem = asyncio.Semaphore(concurrency or config.TTS_CONCURRENCY)
 
     async def _gen(w):
         async with sem:
@@ -94,11 +94,11 @@ async def generate_example_audio(text: str, voice: str = None) -> bool:
                 pass
 
 
-async def generate_example_audio_batch(texts: list[str], voice: str = None) -> dict:
+async def generate_example_audio_batch(texts: list[str], voice: str = None, concurrency: int = None) -> dict:
     """Generate audio for multiple sentences with concurrency control.
     Returns {text: success_bool}.
     """
-    sem = asyncio.Semaphore(config.TTS_CONCURRENCY)
+    sem = asyncio.Semaphore(concurrency or config.TTS_CONCURRENCY)
 
     async def _gen(t):
         async with sem:
@@ -109,7 +109,7 @@ async def generate_example_audio_batch(texts: list[str], voice: str = None) -> d
     return dict(results)
 
 
-def generate_missing_example_audio(texts: list[str], voice: str = None) -> dict:
+def generate_missing_example_audio(texts: list[str], voice: str = None, concurrency: int = None) -> dict:
     """Generate mp3 files for sentences not cached yet (blocking, best effort)."""
     unique = [t.strip() for t in dict.fromkeys(texts) if t and t.strip()]
     missing = [t for t in unique if not os.path.isfile(example_audio_path(t))]
@@ -119,7 +119,7 @@ def generate_missing_example_audio(texts: list[str], voice: str = None) -> dict:
         return {"total": len(missing), "generated": 0, "skipped": True}
     try:
         try:
-            results = asyncio.run(generate_example_audio_batch(missing, voice))
+            results = asyncio.run(generate_example_audio_batch(missing, voice, concurrency))
         except Exception:  # noqa: BLE001 - offline / TTS failure
             results = {}
     finally:
@@ -129,7 +129,7 @@ def generate_missing_example_audio(texts: list[str], voice: str = None) -> dict:
     return {"total": len(missing), "generated": generated}
 
 
-def generate_missing_audio(words: list[str]) -> dict:
+def generate_missing_audio(words: list[str], concurrency: int = None) -> dict:
     """Generate mp3 files for words that have none yet (blocking, best effort)."""
     missing = [w for w in dict.fromkeys(words) if w and not has_audio(w)]
     if not missing:
@@ -137,7 +137,7 @@ def generate_missing_audio(words: list[str]) -> dict:
     if not _run_lock.acquire(blocking=False):
         return {"total": len(missing), "generated": 0, "skipped": True}
     try:
-        results = asyncio.run(generate_audio_batch(missing))
+        results = asyncio.run(generate_audio_batch(missing, concurrency=concurrency))
     except Exception:  # noqa: BLE001 - offline / TTS failure
         results = {}
     finally:
