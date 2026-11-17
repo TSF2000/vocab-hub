@@ -149,6 +149,10 @@ fi
 "$APP_DIR/backend/.venv/bin/python" -m pip install --upgrade pip
 "$APP_DIR/backend/.venv/bin/python" -m pip install -r "$APP_DIR/backend/requirements.txt"
 
+# 数据导出/导入脚本（scripts/export_data.py、scripts/import_data.py）的依赖。
+# requirements.txt 已包含，这里显式安装一次，确保旧部署升级后一定能运行数据导入。
+"$APP_DIR/backend/.venv/bin/python" -m pip install --quiet "SQLAlchemy>=2.0.0" "PyMySQL>=1.1.0" "python-dotenv>=1.0.0"
+
 # ---------- 前端构建 ----------
 
 log "构建前端"
@@ -234,6 +238,9 @@ cat <<EOF
   systemctl status ${SERVICE_NAME}
   systemctl restart ${SERVICE_NAME}
   journalctl -u ${SERVICE_NAME} -f
+
+导入词库数据（仓库自带 backend/scripts/vocab_seed.json，可重复执行）:
+  cd ${APP_DIR}/backend && ./.venv/bin/python scripts/import_data.py
 
 如果外部访问不了，请放行端口：${PORT}
   ufw allow ${PORT}/tcp          # Ubuntu/Debian

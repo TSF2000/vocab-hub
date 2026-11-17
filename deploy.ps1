@@ -145,6 +145,11 @@ if ($LASTEXITCODE -ne 0) { Fail "pip 升级失败" }
 & $pythonExe -m pip install -r (Join-Path $backend "requirements.txt")
 if ($LASTEXITCODE -ne 0) { Fail "Python 依赖安装失败" }
 
+# 数据导出/导入脚本（scripts\export_data.py、scripts\import_data.py）的依赖。
+# requirements.txt 已包含，这里显式安装一次，确保旧部署升级后一定能运行数据导入。
+& $pythonExe -m pip install --quiet "SQLAlchemy>=2.0.0" "PyMySQL>=1.1.0" "python-dotenv>=1.0.0"
+if ($LASTEXITCODE -ne 0) { Fail "数据脚本依赖安装失败" }
+
 # ---------- 前端构建 ----------
 
 Write-Step "构建前端"
@@ -231,5 +236,8 @@ Write-Host "常用命令:"
 Write-Host "  Get-ScheduledTask -TaskName $ServiceName"
 Write-Host "  Start-ScheduledTask -TaskName $ServiceName"
 Write-Host "  Stop-ScheduledTask -TaskName $ServiceName"
+Write-Host ""
+Write-Host "导入词库数据（仓库自带 backend\scripts\vocab_seed.json，可重复执行）:"
+Write-Host "  cd $appDir\backend; .\.venv\Scripts\python.exe scripts\import_data.py"
 Write-Host ""
 Write-Host "如果外部访问不了，请在防火墙/安全组放行 TCP $Port"
