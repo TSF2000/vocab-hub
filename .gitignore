@@ -1,6 +1,9 @@
 # Python
 __pycache__/
 *.py[cod]
+.venv/
+venv/
+backend/.venv/
 
 # Local environment and secrets
 .env

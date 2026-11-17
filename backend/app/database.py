@@ -3,18 +3,31 @@
 import os
 import re
 
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker, declarative_base
 
 from . import config
 
 os.makedirs(config.DATA_DIR, exist_ok=True)
 
-engine = create_engine(
-    config.DB_URL,
-    connect_args={"check_same_thread": False},
-    echo=False,
-)
+
+def _build_engine():
+    """SQLite uses thread-agnostic connections; MySQL needs a resilient pool."""
+    if config.DB_URL.startswith("sqlite"):
+        return create_engine(
+            config.DB_URL,
+            connect_args={"check_same_thread": False},
+            echo=False,
+        )
+    return create_engine(
+        config.DB_URL,
+        pool_pre_ping=True,
+        pool_recycle=3600,
+        echo=False,
+    )
+
+
+engine = _build_engine()
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
@@ -45,11 +58,17 @@ def source_files() -> dict[int, str]:
 
 def _migrate(conn) -> None:
     """Lightweight schema upgrades for existing databases."""
-    cols = [row[1] for row in conn.execute(text("PRAGMA table_info(words)"))]
+    cols = {col["name"] for col in inspect(conn).get_columns("words")}
     if "source" not in cols:
         conn.execute(text("ALTER TABLE words ADD COLUMN source VARCHAR(255) DEFAULT ''"))
     if "roots_data" not in cols:
-        conn.execute(text("ALTER TABLE words ADD COLUMN roots_data TEXT DEFAULT '{}'"))
+        # MySQL 8.0.13 之前不允许 TEXT 列设置默认值
+        if conn.dialect.name == "mysql":
+            conn.execute(text("ALTER TABLE words ADD COLUMN roots_data TEXT NULL"))
+        else:
+            conn.execute(
+                text("ALTER TABLE words ADD COLUMN roots_data TEXT DEFAULT '{}'")
+            )
 
     mapping = source_files()
     if mapping:

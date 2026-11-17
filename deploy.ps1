@@ -1,0 +1,235 @@
+﻿#Requires -Version 5.1
+<#
+vocab-hub 一键拉取部署脚本（Windows，计划任务开机自启）
+
+用法（以管理员身份打开 PowerShell）：
+    Set-ExecutionPolicy -Scope Process Bypass -Force
+    .\deploy.ps1
+
+参数示例：
+    .\deploy.ps1 -Port 8080
+    .\deploy.ps1 -RepoUrl https://github.com/TSF2000/vocab-hub.git -Branch master -Dir C:\vocab-hub
+
+重复执行即完成更新：拉取代码 -> 安装依赖 -> 构建前端 -> 重启服务。
+backend\data、backend\audio 不在 git 中，更新不会覆盖数据库、资料和音频缓存。
+#>
+[CmdletBinding()]
+param(
+    [string]$RepoUrl = "https://github.com/TSF2000/vocab-hub.git",
+    [string]$Branch = "master",
+    [string]$Dir = (Join-Path $env:ProgramData "vocab-hub"),
+    [int]$Port = 8000,
+    [string]$ServiceName = "vocab-hub",
+    [switch]$RunOnly
+)
+
+$ErrorActionPreference = "Stop"
+
+function Write-Step([string]$Message) {
+    Write-Host ""
+    Write-Host "==> $Message" -ForegroundColor Green
+}
+
+function Write-Warn([string]$Message) {
+    Write-Host "[警告] $Message" -ForegroundColor Yellow
+}
+
+function Fail([string]$Message) {
+    Write-Host "[错误] $Message" -ForegroundColor Red
+    exit 1
+}
+
+# 计划任务调用此分支：前台运行服务
+if ($RunOnly) {
+    $backend = Join-Path $PSScriptRoot "backend"
+    $pythonExe = Join-Path $backend ".venv\Scripts\python.exe"
+    if (-not (Test-Path $pythonExe)) {
+        Fail "虚拟环境不存在，请先执行 deploy.ps1 完成部署：$pythonExe"
+    }
+    Set-Location $backend
+    & $pythonExe -m uvicorn app.main:app --host 0.0.0.0 --port $Port
+    exit
+}
+
+# ---------- 基本检查 ----------
+
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+$principal = New-Object Security.Principal.WindowsPrincipal($identity)
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Fail "请以管理员身份运行 PowerShell 后重新执行（右键“以管理员身份运行”）"
+}
+
+# 脚本位于仓库内时直接使用该仓库，否则安装到 -Dir
+$appDir = $Dir
+if ((Test-Path (Join-Path $PSScriptRoot "backend\app\main.py")) -and (Test-Path (Join-Path $PSScriptRoot ".git"))) {
+    $appDir = $PSScriptRoot
+}
+
+# ---------- 基础工具 ----------
+
+function Update-SessionPath {
+    $machine = [Environment]::GetEnvironmentVariable("Path", "Machine")
+    $user = [Environment]::GetEnvironmentVariable("Path", "User")
+    $env:Path = "$machine;$user"
+}
+
+function Ensure-Tool([string]$Command, [string]$PackageId, [string]$DisplayName, [string]$Hint) {
+    if (Get-Command $Command -ErrorAction SilentlyContinue) { return }
+    if (Get-Command winget.exe -ErrorAction SilentlyContinue) {
+        Write-Warn "未找到 $DisplayName，尝试用 winget 安装 ..."
+        & winget.exe install --id $PackageId -e --source winget --accept-package-agreements --accept-source-agreements --silent | Out-Null
+        Update-SessionPath
+    }
+    if (-not (Get-Command $Command -ErrorAction SilentlyContinue)) {
+        Fail "未找到 $DisplayName，请安装后重试：$Hint"
+    }
+}
+
+Ensure-Tool -Command "git" -PackageId "Git.Git" -DisplayName "Git" -Hint "https://git-scm.com/download/win"
+Ensure-Tool -Command "python" -PackageId "Python.Python.3.12" -DisplayName "Python 3.10+" -Hint "https://www.python.org/downloads/windows/"
+Ensure-Tool -Command "npm.cmd" -PackageId "OpenJS.NodeJS.LTS" -DisplayName "Node.js 18+" -Hint "https://nodejs.org/zh-cn/download"
+
+# ---------- 停掉旧服务 ----------
+
+if (Get-ScheduledTask -TaskName $ServiceName -ErrorAction SilentlyContinue) {
+    Write-Step "停止旧服务"
+    Stop-ScheduledTask -TaskName $ServiceName -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+    Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like "*uvicorn app.main:app*" } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
+# ---------- 拉取代码 ----------
+
+if (Test-Path (Join-Path $appDir ".git")) {
+    Write-Step "拉取最新代码（$Branch）"
+    Push-Location $appDir
+    try {
+        & git.exe fetch --prune origin $Branch
+        if ($LASTEXITCODE -ne 0) { Fail "git fetch 失败：$RepoUrl" }
+        & git.exe merge --ff-only FETCH_HEAD
+        if ($LASTEXITCODE -ne 0) {
+            Fail "更新失败：服务器工作区有本地修改或分支分叉，请先处理：git -C `"$appDir`" status"
+        }
+    }
+    finally {
+        Pop-Location
+    }
+}
+else {
+    Write-Step "克隆代码到 $appDir"
+    $parent = Split-Path -Parent $appDir
+    if ($parent -and -not (Test-Path $parent)) {
+        New-Item -ItemType Directory -Path $parent -Force | Out-Null
+    }
+    & git.exe clone --branch $Branch $RepoUrl $appDir
+    if ($LASTEXITCODE -ne 0) { Fail "git clone 失败：$RepoUrl" }
+}
+
+$backend = Join-Path $appDir "backend"
+$frontend = Join-Path $appDir "frontend"
+$pythonExe = Join-Path $backend ".venv\Scripts\python.exe"
+
+New-Item -ItemType Directory -Path (Join-Path $backend "data"), (Join-Path $backend "audio\word") -Force | Out-Null
+
+# ---------- 后端依赖 ----------
+
+Write-Step "安装 Python 依赖"
+if (-not (Test-Path $pythonExe)) {
+    & python -m venv (Join-Path $backend ".venv")
+    if ($LASTEXITCODE -ne 0) { Fail "创建虚拟环境失败" }
+}
+& $pythonExe -m pip install --upgrade pip
+if ($LASTEXITCODE -ne 0) { Fail "pip 升级失败" }
+& $pythonExe -m pip install -r (Join-Path $backend "requirements.txt")
+if ($LASTEXITCODE -ne 0) { Fail "Python 依赖安装失败" }
+
+# ---------- 前端构建 ----------
+
+Write-Step "构建前端"
+Push-Location $frontend
+try {
+    & npm.cmd ci --no-audit --no-fund
+    if ($LASTEXITCODE -ne 0) {
+        & npm.cmd install --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { Fail "npm 依赖安装失败" }
+    }
+    & npm.cmd run build
+    if ($LASTEXITCODE -ne 0) { Fail "前端构建失败" }
+}
+finally {
+    Pop-Location
+}
+
+Write-Step "同步前端产物到 backend\dist"
+if (Test-Path (Join-Path $backend "dist")) {
+    Remove-Item -Recurse -Force (Join-Path $backend "dist")
+}
+Copy-Item -Recurse (Join-Path $frontend "dist") (Join-Path $backend "dist")
+
+# ---------- 计划任务 ----------
+
+$scriptPath = Join-Path $appDir "deploy.ps1"
+if (-not (Test-Path $scriptPath)) {
+    if (-not $PSCommandPath) { Fail "找不到 deploy.ps1，请把它放到 $appDir 后重试" }
+    Copy-Item -Path $PSCommandPath -Destination $scriptPath -Force
+}
+
+Write-Step "注册开机自启计划任务：$ServiceName"
+$action = New-ScheduledTaskAction -Execute "powershell.exe" `
+    -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`" -RunOnly -Port $Port"
+$trigger = New-ScheduledTaskTrigger -AtStartup
+$settings = New-ScheduledTaskSettingsSet `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries `
+    -StartWhenAvailable `
+    -RestartCount 3 `
+    -RestartInterval (New-TimeSpan -Minutes 1) `
+    -ExecutionTimeLimit ([TimeSpan]::Zero)
+Register-ScheduledTask -TaskName $ServiceName -Action $action -Trigger $trigger `
+    -Settings $settings -User "SYSTEM" -RunLevel Highest -Force | Out-Null
+
+Start-ScheduledTask -TaskName $ServiceName
+
+# ---------- 健康检查 ----------
+
+Write-Step "等待服务就绪"
+$ready = $false
+for ($i = 0; $i -lt 40; $i++) {
+    try {
+        $response = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:$Port/api/lists" -TimeoutSec 3
+        if ($response.StatusCode -eq 200) {
+            $ready = $true
+            break
+        }
+    }
+    catch {
+        Start-Sleep -Seconds 1
+    }
+}
+
+if ($ready) {
+    Write-Step "部署完成"
+}
+else {
+    Write-Warn "服务未在 40 秒内响应，请检查任务状态：Get-ScheduledTask -TaskName $ServiceName"
+}
+
+$ip = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+    Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } |
+    Select-Object -First 1).IPAddress
+if (-not $ip) { $ip = "localhost" }
+
+Write-Host ""
+Write-Host "访问地址: http://${ip}:$Port"
+Write-Host "安装目录: $appDir"
+Write-Host "数据文件: $appDir\backend\data\vocab.db"
+Write-Host "音频缓存: $appDir\backend\audio\word"
+Write-Host ""
+Write-Host "常用命令:"
+Write-Host "  Get-ScheduledTask -TaskName $ServiceName"
+Write-Host "  Start-ScheduledTask -TaskName $ServiceName"
+Write-Host "  Stop-ScheduledTask -TaskName $ServiceName"
+Write-Host ""
+Write-Host "如果外部访问不了，请在防火墙/安全组放行 TCP $Port"

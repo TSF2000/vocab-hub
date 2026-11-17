@@ -7,6 +7,10 @@ from .database import Base
 
 class Word(Base):
     __tablename__ = "words"
+    __table_args__ = {
+        "mysql_charset": "utf8mb4",
+        "mysql_collate": "utf8mb4_unicode_ci",
+    }
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     list_no = Column(Integer, nullable=False, index=True)
@@ -32,7 +36,10 @@ class WordMark(Base):
     """Study marks: familiar words (熟词本) and wrong answers (错题本)."""
 
     __tablename__ = "word_marks"
-    __table_args__ = (UniqueConstraint("word_id", "kind", name="uq_word_mark"),)
+    __table_args__ = (
+        UniqueConstraint("word_id", "kind", name="uq_word_mark"),
+        {"mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"},
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     word_id = Column(Integer, nullable=False, index=True)
