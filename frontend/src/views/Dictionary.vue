@@ -284,7 +284,8 @@ const loadSuggestions = async (raw) => {
   }
   try {
     const { data } = await suggestDict({ q: value, limit: 8 })
-    suggestions.value = data.filter(item => item.word.toLowerCase() !== value.toLowerCase())
+    // 保留完全匹配项：它由后端保证排第一，前端不能再过滤掉
+    suggestions.value = data.slice(0, 8)
     activeIndex.value = suggestions.value.length ? 0 : -1
     showSuggest.value = true
   } catch {

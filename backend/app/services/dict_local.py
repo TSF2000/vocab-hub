@@ -206,9 +206,13 @@ def suggest(q: str, limit: int = 10, conn: Optional[sqlite3.Connection] = None) 
             "SELECT word, headword, phonetic, translation, tags FROM dict_entries"
             " WHERE headword LIKE ? ESCAPE '\\'"
             " ORDER BY CASE WHEN headword=? THEN 0 ELSE 1 END,"
-            " CASE WHEN frq_rank=0 THEN 1 ELSE 0 END, frq_rank, length(headword)"
+            " CASE WHEN substr(exchange,1,length(?)+3)='0:'||?||'/' THEN 0 ELSE 1 END,"
+            " CASE WHEN frq_rank>0 OR bnc_rank>0 THEN 0 ELSE 1 END,"
+            " MIN(CASE WHEN frq_rank>0 THEN frq_rank ELSE 999999 END,"
+            "     CASE WHEN bnc_rank>0 THEN bnc_rank ELSE 999999 END),"
+            " length(headword), headword"
             " LIMIT ?",
-            (_like_escape(query) + "%", query, limit),
+            (_like_escape(query) + "%", query, query, query, limit),
         ).fetchall()
         return [
             {
