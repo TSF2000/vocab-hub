@@ -6,6 +6,14 @@
       <div class="muted">熟词本 {{ familiar.length }} 词 · 错题本 {{ wrong.length }} 词 · 错词需手动移出</div>
     </header>
 
+    <div v-if="dueCount" class="due-banner">
+      <div class="due-copy">
+        <b>今日待复习 {{ dueCount }}</b>
+        <span>到期的错词会自动回到复习队列</span>
+      </div>
+      <button class="btn primary" @click="startDueReview">开始复习</button>
+    </div>
+
     <div class="tabs">
       <button class="tab" :class="{ active: tab === 'familiar' }" @click="switchTab('familiar')">
         熟词本 <span class="badge">{{ familiar.length }}</span>
@@ -88,13 +96,16 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { getMarks, addMark, removeMark, clearWrongMarks, getWordAudio } from '../api'
+import { useRouter } from 'vue-router'
+import { getMarks, addMark, removeMark, clearWrongMarks, getMarkCounts, getWordAudio } from '../api'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import WordRootsCard from '../components/WordRootsCard.vue'
 
+const router = useRouter()
 const tab = ref('familiar')
 const familiar = ref([])
 const wrong = ref([])
+const dueCount = ref(0)
 const familiarIds = ref(new Set())
 const loading = ref(false)
 const page = ref(1)
@@ -150,11 +161,25 @@ const load = async () => {
     familiar.value = fam.data
     wrong.value = wr.data
     familiarIds.value = new Set(fam.data.map(item => item.word_id))
+    loadDueCount()
   } catch {
     ElMessage.error('加载复习本失败')
   } finally {
     loading.value = false
   }
+}
+
+const loadDueCount = async () => {
+  try {
+    const { data } = await getMarkCounts()
+    dueCount.value = data.due || 0
+  } catch {
+    dueCount.value = 0
+  }
+}
+
+const startDueReview = () => {
+  router.push({ path: '/quiz', query: { due: '1' } })
 }
 
 const switchTab = (key) => {
@@ -179,6 +204,7 @@ const removeItem = async (item) => {
       ElMessage.success('已移出熟词本')
     } else {
       wrong.value = wrong.value.filter(x => x.word_id !== item.word_id)
+      loadDueCount()
       ElMessage.success('已移出错题本')
     }
     const maxPage = Math.max(1, Math.ceil(currentList.value.length / pageSize))
@@ -216,6 +242,7 @@ const clearWrong = async () => {
   try {
     await clearWrongMarks()
     wrong.value = []
+    dueCount.value = 0
     page.value = 1
     ElMessage.success('错题本已清空')
   } catch {
@@ -257,6 +284,39 @@ onMounted(load)
 .brand .muted {
   font-size: 12.5px;
   color: var(--muted);
+}
+
+.due-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 16px 0 14px;
+  padding: 13px 16px;
+  background: var(--accent-soft);
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+}
+
+.due-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.due-copy b {
+  font-size: 14px;
+  color: var(--ink);
+}
+
+.due-copy span {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.due-banner .btn {
+  flex: 0 0 auto;
+  height: 34px;
 }
 
 .tabs {

@@ -6,6 +6,30 @@
       <div class="muted">点任意一行朗读 · 标熟加入熟词本 · 共 {{ total }} 词</div>
     </header>
 
+    <section v-if="isLoggedIn" class="overview">
+      <div class="overview-stats">
+        <div class="ov-item">
+          <b>{{ stats.today_answered }}</b>
+          <span>今日已答</span>
+        </div>
+        <div class="ov-item">
+          <b>{{ accuracyPercent }}%</b>
+          <span>今日正确率</span>
+        </div>
+        <div class="ov-item">
+          <b>{{ stats.due }}</b>
+          <span>待复习</span>
+        </div>
+        <div class="ov-item">
+          <b>{{ stats.streak_days }}</b>
+          <span>连续学习</span>
+        </div>
+      </div>
+      <button class="btn primary ov-action" :disabled="!stats.due" @click="goDueReview">
+        {{ stats.due ? `复习今日错词（${stats.due}）` : '今日无待复习' }}
+      </button>
+    </section>
+
     <div class="toolbar">
       <div class="search-wrap">
         <input
@@ -266,7 +290,7 @@
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
-import { searchWords, getWordAudio, getCnAudio, getMarks, addMark, removeMark, getMarkCounts, clearExample, updateWord, regenerateExample } from '../api'
+import { searchWords, getWordAudio, getCnAudio, getMarks, addMark, removeMark, getMarkCounts, getStatsOverview, clearExample, updateWord, regenerateExample } from '../api'
 import { isLoggedIn, isAdmin } from '../composables/auth'
 import WordRootsCard from '../components/WordRootsCard.vue'
 import {
@@ -299,6 +323,10 @@ const examplePlayingId = ref(null)
 const rootsOpenId = ref(null)
 const familiarIds = ref(new Set())
 const familiarCount = ref(0)
+const stats = ref({ today_answered: 0, today_accuracy: 0, due: 0, streak_days: 0 })
+const accuracyPercent = computed(() => (
+  stats.value.today_answered ? Math.round(stats.value.today_accuracy * 100) : 0
+))
 const hideFamiliar = ref(
   isLoggedIn.value && localStorage.getItem('vocab:hide-familiar') === 'true'
 )
@@ -341,9 +369,11 @@ const toggleRoots = (row) => {
 const listFading = ref(false)
 const bulkSwitching = ref(false)
 let bulkTimer = null
+let wordsSeq = 0
 
 // 整批替换时只保留淡入淡出，禁用行级滑出/回弹，避免大量离场行重叠
 const loadWords = async () => {
+  const seq = ++wordsSeq
   bulkSwitching.value = true
   rootsOpenId.value = null
   const params = {
@@ -357,9 +387,11 @@ const loadWords = async () => {
   }
   try {
     const { data } = await searchWords(params)
+    if (seq !== wordsSeq) return
     words.value = data.items
     total.value = data.total
   } finally {
+    if (seq !== wordsSeq) return
     await nextTick()
     clearTimeout(bulkTimer)
     bulkTimer = setTimeout(() => {
@@ -535,6 +567,21 @@ const clearSearch = () => {
 const openDict = () => {
   const q = search.value.trim()
   router.push({ name: 'dict', query: q ? { q } : {} })
+}
+
+const goDueReview = () => {
+  if (!stats.value.due) return
+  router.push({ path: '/quiz', query: { due: '1' } })
+}
+
+const loadStats = async () => {
+  if (!isLoggedIn.value) return
+  try {
+    const { data } = await getStatsOverview()
+    stats.value = data
+  } catch {
+    /* 概览失败不影响词库浏览 */
+  }
 }
 
 let searchTimer = null
@@ -774,6 +821,7 @@ onMounted(async () => {
   loadWords()
   loadFamiliar()
   loadMarkCounts()
+  loadStats()
   window.addEventListener('keydown', onKeydown)
   window.addEventListener('resize', onResize)
 })
@@ -817,6 +865,54 @@ onBeforeUnmount(() => {
 .brand .muted {
   font-size: 12.5px;
   color: var(--muted);
+}
+
+.overview {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 16px 0 4px;
+  padding: 12px 16px;
+  background: var(--card);
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+}
+
+.overview-stats {
+  display: flex;
+  flex: 1;
+  gap: 26px;
+}
+
+.ov-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ov-item b {
+  font-size: 19px;
+  line-height: 1.1;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.ov-item span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.ov-action {
+  flex: 0 0 auto;
+  height: 34px;
+  padding: 0 14px;
+  font-size: 12.5px;
+}
+
+.ov-action:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .toolbar {
@@ -1630,6 +1726,28 @@ onBeforeUnmount(() => {
 
   .brand h1 {
     font-size: 29px;
+  }
+
+  .overview {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    margin-top: 12px;
+    padding: 12px 14px;
+  }
+
+  .overview-stats {
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .ov-item b {
+    font-size: 17px;
+  }
+
+  .ov-action {
+    width: 100%;
+    height: 38px;
   }
 
   .toolbar {

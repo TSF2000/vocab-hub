@@ -99,6 +99,21 @@
         </div>
       </div>
 
+      <div class="field">
+        <div class="field-label">答题节奏</div>
+        <div class="chips">
+          <button
+            class="chip toggle"
+            :class="{ active: autoNext }"
+            @click="toggleAutoNext"
+          >
+            <span class="tick">{{ autoNext ? '✓' : '+' }}</span>
+            答对自动下一题
+          </button>
+        </div>
+        <div class="range-note">答对后约 0.6 秒进入下一题；答错会停留在反馈页</div>
+      </div>
+
       <div class="actions">
         <button class="btn primary" :disabled="loading" @click="startQuiz">
           {{ loading ? '生成中…' : '开始练习' }}
@@ -170,6 +185,7 @@
             @click="toggleFamiliar"
           >{{ isCurrentFamiliar ? '✓ 已熟' : '标熟' }}</button>
           <button class="btn primary" :disabled="submitting" @click="next">下一题</button>
+          <span class="key-hint">Enter 下一题</span>
         </div>
         <div v-if="rootsOpen" class="roots-block" @click.stop>
           <WordRootsCard v-bind="rootsProps(current)" />
@@ -187,6 +203,15 @@
       </div>
       <div v-if="resultSummary?.wrong_count" class="score-wrong">错题 {{ resultSummary.wrong_count }} 题，已记入错题本</div>
       <div v-if="resultSummary?.wrong_count" class="score-retry">本轮错题已完成 3 次重练（重练不计分）</div>
+      <div v-if="resultWrongWords.length" class="result-wrong">
+        <div class="rw-title">本次错词（{{ resultWrongWords.length }}）</div>
+        <div class="rw-list">
+          <span v-for="item in resultWrongWords" :key="item.word_id" class="rw-item">{{ item.word }}</span>
+        </div>
+        <button class="btn" :disabled="replaying" @click="replayWrongWords">
+          {{ replaying ? '准备中…' : '只用这些错词再练一轮' }}
+        </button>
+      </div>
       <div class="actions center">
         <button v-if="resultSummary?.id" class="btn" @click="viewDetail">查看本次详情</button>
         <button class="btn primary" @click="backToConfig">返回练习中心</button>
@@ -208,6 +233,7 @@ import {
   importWrongMarks,
   startPracticeSession,
   getActivePracticeSession,
+  getPracticeSession,
   submitPracticeAnswer,
   advancePracticeSession,
   abandonPracticeSession
@@ -256,11 +282,15 @@ const familiarIds = ref(new Set())
 const activeSession = ref(null)
 const activePayload = ref(null)
 const resultSummary = ref(null)
+const resultWrongWords = ref([])
+const replaying = ref(false)
+const autoNext = ref(localStorage.getItem('vocab:auto-next') === 'true')
 const rootsOpen = ref(true)
 const sessionId = ref(null)
 const sessionQuestionCount = ref(0)
 
 let questionShownAt = Date.now()
+let autoNextTimer = null
 
 const STORAGE_KEY = 'vocab-hub-wrong'
 
@@ -425,6 +455,8 @@ const loadActiveSession = async () => {
 }
 
 const applyPayload = (data) => {
+  clearTimeout(autoNextTimer)
+  resultWrongWords.value = []
   sessionId.value = data.session.id
   sessionQuestionCount.value = data.session.question_count || 0
   activeSession.value = data.session
@@ -560,6 +592,7 @@ const choose = async (i) => {
     }
     correctCount.value = data.session.correct_count || 0
     wrongCount.value = data.session.wrong_count || 0
+    if (autoNext.value && data.is_correct) scheduleAutoNext()
   } catch (error) {
     ElMessage.error(errorText(error, '提交答案失败，请重试'))
   } finally {
@@ -575,6 +608,7 @@ const optionClass = (i) => {
 }
 
 const next = async () => {
+  clearTimeout(autoNextTimer)
   if (!answered.value || submitting.value) return
   submitting.value = true
   const position = currentIdx.value
@@ -588,6 +622,7 @@ const next = async () => {
       answered.value = false
       selectedIdx.value = -1
       loadCounts()
+      loadResultWrongWords(data.session)
     } else {
       currentIdx.value = data.current_position
       answered.value = false
@@ -661,6 +696,8 @@ const viewDetail = () => {
 }
 
 const backToConfig = async () => {
+  clearTimeout(autoNextTimer)
+  resultWrongWords.value = []
   started.value = false
   resultSummary.value = null
   questions.value = []
@@ -670,6 +707,78 @@ const backToConfig = async () => {
   await loadActiveSession()
   loadCounts()
   loadFamiliarIds()
+}
+
+const toggleAutoNext = () => {
+  autoNext.value = !autoNext.value
+  localStorage.setItem('vocab:auto-next', String(autoNext.value))
+}
+
+const scheduleAutoNext = () => {
+  clearTimeout(autoNextTimer)
+  autoNextTimer = setTimeout(() => {
+    if (answered.value && !submitting.value) next()
+  }, 600)
+}
+
+const startDueReview = async () => {
+  loading.value = true
+  try {
+    const { data } = await startPracticeSession({
+      mode: 'mix',
+      count: 0,
+      wrong_due: true
+    })
+    applyPayload(data)
+  } catch (error) {
+    if (error?.response?.status === 400) {
+      ElMessage.info('今天没有到期待复习的错词')
+    } else {
+      ElMessage.error(errorText(error, '开始复习失败'))
+    }
+  } finally {
+    loading.value = false
+  }
+}
+
+const loadResultWrongWords = async (session) => {
+  resultWrongWords.value = []
+  if (!session?.id) return
+  try {
+    const { data } = await getPracticeSession(session.id)
+    const seen = new Set()
+    for (const question of data.questions || []) {
+      if (
+        question.kind === 'original' &&
+        question.is_correct === 0 &&
+        !seen.has(question.word_id)
+      ) {
+        seen.add(question.word_id)
+        resultWrongWords.value.push({ word_id: question.word_id, word: question.word })
+      }
+    }
+  } catch {
+    /* 详情加载失败不影响结果页 */
+  }
+}
+
+const replayWrongWords = async () => {
+  const ids = resultWrongWords.value.map(item => item.word_id)
+  if (!ids.length) return
+  replaying.value = true
+  try {
+    const { data } = await startPracticeSession({
+      mode: 'mix',
+      count: 0,
+      word_ids: ids
+    })
+    resultSummary.value = null
+    applyPayload(data)
+  } catch (error) {
+    ElMessage.error(errorText(error, '开始复习失败'))
+  } finally {
+    replaying.value = false
+  }
 }
 
 const onKeydown = (e) => {
@@ -702,9 +811,19 @@ onMounted(async () => {
   loadCounts()
   loadFamiliarIds()
   window.addEventListener('keydown', onKeydown)
+  if (router.currentRoute.value.query.due === '1') {
+    router.replace({ path: '/quiz' })
+    if (activeSession.value) {
+      ElMessage.info('已恢复上次未完成的练习')
+      resumeActive()
+    } else {
+      startDueReview()
+    }
+  }
 })
 
 onBeforeUnmount(() => {
+  clearTimeout(autoNextTimer)
   window.removeEventListener('keydown', onKeydown)
   stopWordAudio()
 })
@@ -1143,6 +1262,11 @@ onBeforeUnmount(() => {
   margin-top: 0;
 }
 
+.key-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
 .familiar-toggle {
   border: 1px solid var(--soft);
   background: transparent;
@@ -1226,6 +1350,45 @@ onBeforeUnmount(() => {
   margin-top: 4px;
   font-size: 12px;
   color: var(--muted);
+}
+
+.result-wrong {
+  margin: 18px auto 0;
+  max-width: 520px;
+  text-align: left;
+}
+
+.rw-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: 8px;
+}
+
+.rw-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.rw-item {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.result-wrong .btn {
+  width: 100%;
+}
+
+@media (max-width: 640px) {
+  .key-hint {
+    display: none;
+  }
 }
 
 @media (max-width: 640px) {

@@ -1023,7 +1023,10 @@ onBeforeUnmount(() => {
   }
 
   .s-cn {
-    display: none;
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
 
   .result-row {

@@ -133,6 +133,8 @@ export const getMarks = (kind) => api.get('/marks', { params: { kind } })
 
 export const getMarkCounts = () => api.get('/marks/counts')
 
+export const getStatsOverview = () => api.get('/stats/overview')
+
 export const addMark = (kind, wordId) => api.post(`/marks/${kind}/${wordId}`)
 
 export const removeMark = (kind, wordId) => api.delete(`/marks/${kind}/${wordId}`)
