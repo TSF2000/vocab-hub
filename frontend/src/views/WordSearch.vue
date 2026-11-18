@@ -100,6 +100,47 @@
       </div>
     </div>
 
+    <section v-if="dictLoading || dictEntries.length" class="dict-block">
+      <div class="dict-head">
+        <span class="dict-badge">本地词典</span>
+        <span class="dict-query">{{ dictQuery }}</span>
+        <span v-if="dictLoading" class="dict-loading">查询中…</span>
+        <span v-else-if="dictTotal > dictEntries.length" class="dict-total">
+          共 {{ dictTotal }} 条
+        </span>
+      </div>
+
+      <article v-for="item in dictEntries" :key="item.id + ':' + item.word" class="dict-row">
+        <div class="dict-word-line">
+          <span class="dict-word">{{ item.word }}</span>
+          <button
+            class="dict-play"
+            :title="`朗读 ${item.word}`"
+            :aria-label="`朗读 ${item.word}`"
+            @click="playDict(item)"
+          >{{ dictPlaying === item.word ? '❚❚' : '▶' }}</button>
+          <span v-if="item.ipa" class="dict-ipa">{{ item.ipa }}</span>
+        </div>
+
+        <div class="dict-cn">
+          <span v-for="p in item.pos" :key="p" class="dict-pos">{{ p }}</span>
+          <span class="dict-cn-text">{{ item.cn }}</span>
+        </div>
+
+        <div v-if="item.definition" class="dict-def">{{ item.definition }}</div>
+
+        <div class="dict-meta">
+          <span v-for="t in item.tags" :key="t" class="dict-tag">
+            {{ TAG_LABELS[t] || t.toUpperCase() }}
+          </span>
+          <span v-if="item.matched_form" class="dict-form">
+            由 {{ item.matched_form }} 还原
+          </span>
+          <span class="dict-src">离线词典 · {{ item.source === 'ecdict' ? 'ECDICT' : item.source }}</span>
+        </div>
+      </article>
+    </section>
+
     <TransitionGroup
       name="word"
       tag="div"
@@ -187,7 +228,7 @@
       </article>
     </TransitionGroup>
 
-    <div v-if="!words.length" class="empty">没有匹配的单词</div>
+    <div v-if="!words.length && !dictEntries.length && !dictLoading" class="empty">没有匹配的单词</div>
 
     <div v-if="words.length" class="pager">
       <el-pagination
@@ -260,7 +301,7 @@
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
-import { searchWords, getWordAudio, getCnAudio, getMarks, addMark, removeMark, getMarkCounts, clearExample, updateWord, regenerateExample } from '../api'
+import { searchWords, getWordAudio, getCnAudio, getMarks, addMark, removeMark, getMarkCounts, clearExample, updateWord, regenerateExample, lookupDict, searchDict, getDictAudio } from '../api'
 import { isLoggedIn, isAdmin } from '../composables/auth'
 import WordRootsCard from '../components/WordRootsCard.vue'
 import {
@@ -274,6 +315,18 @@ import { ElMessage } from 'element-plus'
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('')
 const POS_OPTIONS = ['n.', 'v.', 'adj.', 'adv.', 'prep.', 'conj.', 'pron.', 'num.', 'phr.']
+const TAG_LABELS = {
+  zk: '中考',
+  gk: '高考',
+  cet4: '四级',
+  cet6: '六级',
+  ky: '考研',
+  toefl: '托福',
+  ielts: '雅思',
+  gre: 'GRE'
+}
+const CJK_RE = /[\u4e00-\u9fff]/
+const EN_QUERY_RE = /^[A-Za-z][A-Za-z'’.\- ]{0,63}$/
 const router = useRouter()
 
 const words = ref([])
@@ -291,6 +344,12 @@ const onResize = () => {
 const playingId = ref(null)
 const examplePlayingId = ref(null)
 const rootsOpenId = ref(null)
+const dictEntries = ref([])
+const dictTotal = ref(0)
+const dictLoading = ref(false)
+const dictQuery = ref('')
+const dictPlaying = ref('')
+let dictSeq = 0
 const familiarIds = ref(new Set())
 const familiarCount = ref(0)
 const hideFamiliar = ref(
@@ -523,7 +582,88 @@ const setLetter = (l) => {
 
 const clearSearch = () => {
   search.value = ''
+  loadDict('')
   reload()
+}
+
+const loadDict = async (raw) => {
+  const query = (raw || '').trim()
+  const seq = ++dictSeq
+  if (!query) {
+    dictEntries.value = []
+    dictTotal.value = 0
+    dictQuery.value = ''
+    dictLoading.value = false
+    return
+  }
+  dictLoading.value = true
+  dictQuery.value = query
+  try {
+    if (CJK_RE.test(query)) {
+      // 中文按释义检索，取前 5 条
+      const { data } = await searchDict({ q: query, page: 1, page_size: 5 })
+      if (seq !== dictSeq) return
+      dictEntries.value = data.items
+      dictTotal.value = data.total
+    } else if (EN_QUERY_RE.test(query)) {
+      // 英文只做精确查询，避免输入过程中出现大量无关词
+      try {
+        const { data } = await lookupDict(query)
+        if (seq !== dictSeq) return
+        dictEntries.value = [data]
+        dictTotal.value = 1
+      } catch (e) {
+        if (seq !== dictSeq) return
+        if (e?.response?.status !== 404) throw e
+        dictEntries.value = []
+        dictTotal.value = 0
+      }
+    } else {
+      dictEntries.value = []
+      dictTotal.value = 0
+    }
+  } catch {
+    if (seq === dictSeq) {
+      dictEntries.value = []
+      dictTotal.value = 0
+    }
+  } finally {
+    if (seq === dictSeq) dictLoading.value = false
+  }
+}
+
+const speakFallback = (word) => {
+  if (!window.speechSynthesis) {
+    ElMessage.warning('音频暂不可用')
+    return
+  }
+  const utterance = new SpeechSynthesisUtterance(word)
+  utterance.lang = 'en-US'
+  window.speechSynthesis.cancel()
+  window.speechSynthesis.speak(utterance)
+}
+
+const playDict = (item) => {
+  if (audioEl) {
+    audioEl.pause()
+    audioEl.currentTime = 0
+  }
+  playingId.value = null
+  examplePlayingId.value = null
+  dictPlaying.value = item.word
+  const audio = new Audio(getDictAudio(item.word))
+  audioEl = audio
+  audio.onended = () => {
+    dictPlaying.value = ''
+  }
+  audio.onerror = () => {
+    dictPlaying.value = ''
+    speakFallback(item.word)
+  }
+  audio.play().catch(() => {
+    dictPlaying.value = ''
+    speakFallback(item.word)
+  })
 }
 
 let searchTimer = null
@@ -532,6 +672,7 @@ watch(search, () => {
   searchTimer = setTimeout(() => {
     page.value = 1
     loadWords()
+    loadDict(search.value)
   }, 280)
 })
 
@@ -1182,6 +1323,153 @@ onBeforeUnmount(() => {
   line-height: 1.6;
 }
 
+.dict-block {
+  margin: 2px 0 14px;
+  background: var(--card);
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.dict-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--soft);
+  font-size: 11.5px;
+}
+
+.dict-badge {
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+}
+
+.dict-query {
+  font-weight: 600;
+  color: var(--zh);
+}
+
+.dict-loading,
+.dict-total {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.dict-row {
+  padding: 12px 14px;
+  border-bottom: 1px dashed var(--soft);
+}
+
+.dict-row:last-child {
+  border-bottom: none;
+}
+
+.dict-word-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dict-word {
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.dict-play {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 1px solid var(--soft);
+  background: var(--card);
+  color: var(--accent);
+  font-size: 9px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: 0.14s;
+  align-self: center;
+}
+
+.dict-play:hover {
+  border-color: var(--accent);
+}
+
+.dict-ipa {
+  font-family: Cambria, 'Times New Roman', serif;
+  font-size: 13px;
+  color: var(--accent-2);
+}
+
+.dict-cn {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--zh);
+}
+
+.dict-pos {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--accent-2);
+  border: 1px solid var(--soft);
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.dict-cn-text {
+  white-space: pre-line;
+}
+
+.dict-def {
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+  white-space: pre-line;
+}
+
+.dict-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.dict-tag {
+  background: var(--accent-soft);
+  color: var(--accent-2);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-weight: 600;
+}
+
+.dict-form {
+  color: var(--accent-2);
+}
+
+.dict-src {
+  margin-left: auto;
+  opacity: 0.75;
+}
+
 .list {
   position: relative;
   display: flex;
@@ -1671,6 +1959,18 @@ onBeforeUnmount(() => {
     white-space: nowrap;
     height: 32px;
     padding: 5px 11px;
+  }
+
+  .dict-row {
+    padding: 11px 12px;
+  }
+
+  .dict-word {
+    font-size: 16px;
+  }
+
+  .dict-src {
+    margin-left: 0;
   }
 
   .row {

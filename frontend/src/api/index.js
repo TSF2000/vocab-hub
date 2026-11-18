@@ -141,6 +141,16 @@ export const clearWrongMarks = () => api.post('/marks/wrong/clear')
 
 export const importWrongMarks = (ids) => api.post('/marks/import', { ids })
 
+// Local offline dictionary (public, guests allowed)
+export const lookupDict = (word) => api.get('/dict/lookup', { params: { word } })
+
+export const searchDict = (params) => api.get('/dict/search', { params })
+
+export const suggestDict = (params) => api.get('/dict/suggest', { params })
+
+export const getDictAudio = (word) =>
+  `/api/dict/audio?word=${encodeURIComponent(word)}`
+
 // PDF import
 export const previewPdf = (file, onUploadProgress) =>
   api.post('/import/pdf/preview', file, {
