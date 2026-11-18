@@ -2,7 +2,7 @@
 """Database CRUD operations."""
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -531,12 +531,18 @@ def add_mark(
         if increment:
             mark.wrong_count = (mark.wrong_count or 0) + 1
         mark.last_at = stamp
+        if kind == "wrong":
+            mark.correct_streak = 0
+            if increment or not mark.due_at:
+                mark.due_at = _due_after_minutes(10)
     else:
         mark = WordMark(
             user_id=user_id,
             word_id=word_id,
             kind=kind,
             wrong_count=1 if increment else 0,
+            due_at=_due_after_minutes(10) if (kind == "wrong" and increment) else (stamp if kind == "wrong" else ""),
+            correct_streak=0,
             created_at=stamp,
             last_at=stamp,
         )
@@ -547,6 +553,53 @@ def add_mark(
     else:
         db.flush()
     return mark
+
+
+def _due_after_minutes(minutes: int) -> str:
+    return (datetime.now() + timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def advance_wrong_mark(
+    db: Session,
+    word_id: int,
+    user_id: int = 0,
+    commit: bool = True,
+) -> str:
+    """A correct answer pushes the review date; two in a row remove the mark."""
+    mark = get_mark(db, word_id, "wrong", user_id)
+    if not mark:
+        return ""
+    streak = (mark.correct_streak or 0) + 1
+    mark.last_at = now_str()
+    if streak >= 2:
+        db.delete(mark)
+        if commit:
+            db.commit()
+        else:
+            db.flush()
+        return "removed"
+    mark.correct_streak = streak
+    days = (1, 3, 7)[min(streak, 3) - 1]
+    mark.due_at = (datetime.now() + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    if commit:
+        db.commit()
+    else:
+        db.flush()
+    return "scheduled"
+
+
+def due_wrong_ids(db: Session, user_id: int = 0) -> set[int]:
+    stamp = now_str()
+    rows = (
+        db.query(WordMark.word_id)
+        .filter(
+            WordMark.user_id == user_id,
+            WordMark.kind == "wrong",
+            or_(WordMark.due_at == "", WordMark.due_at.is_(None), WordMark.due_at <= stamp),
+        )
+        .all()
+    )
+    return {row[0] for row in rows}
 
 
 def remove_mark(db: Session, word_id: int, kind: str, user_id: int = 0) -> bool:
@@ -585,9 +638,10 @@ def mark_counts(db: Session, user_id: int = 0) -> dict:
         .group_by(WordMark.kind)
         .all()
     )
-    counts = {"familiar": 0, "wrong": 0}
+    counts = {"familiar": 0, "wrong": 0, "due": 0}
     for kind, count in rows:
         counts[kind] = count
+    counts["due"] = len(due_wrong_ids(db, user_id))
     return counts
 
 

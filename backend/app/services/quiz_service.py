@@ -17,16 +17,27 @@ def generate_questions(
     list_nos: list[int] | None = None,
     exclude_familiar: bool = False,
     only_wrong: bool = False,
+    wrong_due: bool = False,
+    word_ids: list[int] | None = None,
 ) -> list[dict]:
     words = crud.get_words_by_lists(db, list_nos or None, sources or None)
     if only_wrong:
         wrong_ids = crud.mark_word_ids(db, "wrong", user_id)
         words = [w for w in words if w.id in wrong_ids]
+    if wrong_due:
+        due_ids = crud.due_wrong_ids(db, user_id)
+        words = [w for w in words if w.id in due_ids]
+    if word_ids:
+        allowed = set(word_ids)
+        words = [w for w in words if w.id in allowed]
     if exclude_familiar:
         familiar_ids = crud.mark_word_ids(db, "familiar", user_id)
         words = [w for w in words if w.id not in familiar_ids]
     if not words:
         return []
+    if (wrong_due or word_ids) and count <= 0:
+        # One question per selected word instead of both directions.
+        count = len(words)
 
     word_dicts = [
         {

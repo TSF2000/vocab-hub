@@ -244,6 +244,7 @@ class MarkOut(BaseModel):
 class MarkCounts(BaseModel):
     familiar: int = 0
     wrong: int = 0
+    due: int = 0
 
 
 class ImportEntry(BaseModel):
@@ -363,6 +364,8 @@ class PracticeStartIn(BaseModel):
     list_nos: list[int] = []
     exclude_familiar: bool = False
     only_wrong: bool = False
+    wrong_due: bool = False
+    word_ids: list[int] = []
     force: bool = False
 
 

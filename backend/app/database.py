@@ -201,6 +201,21 @@ def _migrate_word_marks(conn) -> None:
         )
 
 
+def _migrate_word_marks_review(conn) -> None:
+    """Add due_at / correct_streak for the minimal review queue."""
+    if "word_marks" not in inspect(conn).get_table_names():
+        return
+    columns = _word_marks_columns(conn)
+    if "due_at" not in columns:
+        conn.execute(
+            text("ALTER TABLE word_marks ADD COLUMN due_at VARCHAR(32) DEFAULT ''")
+        )
+    if "correct_streak" not in columns:
+        conn.execute(
+            text("ALTER TABLE word_marks ADD COLUMN correct_streak INTEGER DEFAULT 0")
+        )
+
+
 def _ensure_admin_and_claim() -> None:
     """Create the bootstrap administrator and hand legacy marks to it."""
     from . import config
@@ -257,4 +272,5 @@ def init_db():
     with engine.begin() as conn:
         _migrate(conn)
         _migrate_word_marks(conn)
+        _migrate_word_marks_review(conn)
     _ensure_admin_and_claim()

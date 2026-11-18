@@ -183,6 +183,8 @@ def start_session(
         list_nos=payload.list_nos,
         exclude_familiar=payload.exclude_familiar,
         only_wrong=payload.only_wrong,
+        wrong_due=payload.wrong_due,
+        word_ids=payload.word_ids,
     )
     if not questions:
         raise HTTPException(status_code=400, detail="没有可用题目")
@@ -199,7 +201,7 @@ def start_session(
         sources=json.dumps(payload.sources or [], ensure_ascii=False),
         list_nos=json.dumps(payload.list_nos or [], ensure_ascii=False),
         exclude_familiar=1 if payload.exclude_familiar else 0,
-        only_wrong=1 if payload.only_wrong else 0,
+        only_wrong=1 if (payload.only_wrong or payload.wrong_due) else 0,
         question_count=len(questions),
         current_position=0,
         answered_count=0,
@@ -322,6 +324,7 @@ def answer_question(
         session.answered_count = (session.answered_count or 0) + 1
         if is_correct:
             session.correct_count = (session.correct_count or 0) + 1
+            crud.advance_wrong_mark(db, question.word_id, user.id, commit=False)
         else:
             session.wrong_count = (session.wrong_count or 0) + 1
             crud.add_mark(

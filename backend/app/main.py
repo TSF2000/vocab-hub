@@ -21,6 +21,7 @@ from .routers import (
     auth,
     admin,
     practice,
+    stats,
     dict as dict_router,
 )
 
@@ -54,6 +55,7 @@ async def cache_headers(request, call_next):
 app.include_router(auth.router)
 app.include_router(admin.router)
 app.include_router(practice.router)
+app.include_router(stats.router)
 app.include_router(lists.router)
 app.include_router(words.router)
 app.include_router(quiz.router)

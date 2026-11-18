@@ -132,6 +132,8 @@ class WordMark(Base):
     word_id = Column(Integer, nullable=False, index=True)
     kind = Column(String(16), nullable=False, index=True)  # familiar | wrong
     wrong_count = Column(Integer, default=0)
+    due_at = Column(String(32), default="")
+    correct_streak = Column(Integer, default=0)
     created_at = Column(String(32), default="")
     last_at = Column(String(32), default="")
 
