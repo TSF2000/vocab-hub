@@ -105,6 +105,17 @@ def fetch_ipa(word: str) -> str:
     return ""
 
 
+def _ipa_for(word: str) -> str:
+    """本地词典（ECDICT → CMUdict）优先，缺失时才走在线音源。"""
+    try:
+        from .dict_local import lookup_ipa
+
+        local = lookup_ipa(word)
+    except Exception:  # noqa: BLE001 - 词典缺失/损坏时不影响在线补全
+        local = ""
+    return local or fetch_ipa(word)
+
+
 def backfill_missing_ipa(db, words: list[str] | None = None) -> dict:
     """Fill empty ``ipa`` columns. Existing values (manual edits) are kept."""
     query = db.query(Word).filter((Word.ipa.is_(None)) | (Word.ipa == ""))
@@ -120,7 +131,7 @@ def backfill_missing_ipa(db, words: list[str] | None = None) -> dict:
         return {"checked": len(rows), "filled": 0, "missing": len(rows), "skipped": True}
     try:
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
-            results = list(pool.map(fetch_ipa, [row.word for row in rows]))
+            results = list(pool.map(_ipa_for, [row.word for row in rows]))
         filled = 0
         for row, ipa in zip(rows, results):
             if ipa and not row.ipa:

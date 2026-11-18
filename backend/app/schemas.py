@@ -288,6 +288,42 @@ class RootsStatsOut(BaseModel):
     missing: int = 0
 
 
+# ---------------------------------------------------------------- local dictionary
+
+class DictEntryOut(BaseModel):
+    id: int = 0
+    word: str
+    headword: str = ""
+    ipa: str = ""
+    ipa_source: str = ""  # ecdict | cmudict | ""
+    cn: str = ""
+    definition: str = ""
+    pos: list[str] = []
+    tags: list[str] = []
+    collins: int = 0
+    oxford: int = 0
+    bnc_rank: int = 0
+    frq_rank: int = 0
+    exchange: str = ""
+    matched_form: str = ""
+    source: str = "ecdict"
+
+
+class DictSearchOut(BaseModel):
+    total: int = 0
+    page: int = 1
+    page_size: int = 20
+    items: list[DictEntryOut] = []
+
+
+class DictStatsOut(BaseModel):
+    available: bool = False
+    entries: int = 0
+    forms: int = 0
+    with_ipa: int = 0
+    meta: dict[str, str] = {}
+
+
 # ---------------------------------------------------------------- accounts
 
 class LoginIn(BaseModel):

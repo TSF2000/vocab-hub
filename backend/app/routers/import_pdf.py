@@ -10,11 +10,12 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 
-from .. import config, crud
+from .. import config, crud, dict_db
 from ..database import get_db
 from ..deps import require_admin
 from ..models import User
 from ..schemas import ImportCommit
+from ..services import dict_local
 from ..services.audio import generate_missing_audio, generate_missing_example_audio
 from ..services.pdf_import import parse_pdf, validate_entry
 from ..services.phonetic import backfill_words_ipa
@@ -41,6 +42,27 @@ def _entry_status(entry: dict) -> str:
     if any(i["level"] == "warn" for i in entry["issues"]):
         return "warn"
     return "ok"
+
+
+def _fill_from_dict(entry: dict, conn) -> list[str]:
+    """用本地词典补空字段；绝不覆盖 PDF 已解析出的内容。"""
+    word = (entry.get("word") or "").strip()
+    if not word or conn is None:
+        return []
+    info = dict_local.fill_fields(word, conn=conn)
+    filled: list[str] = []
+    if not (entry.get("ipa") or "").strip() and info.get("ipa"):
+        entry["ipa"] = info["ipa"]
+        filled.append("ipa")
+    if not entry.get("pos") and info.get("pos"):
+        entry["pos"] = info["pos"]
+        filled.append("pos")
+    if not (entry.get("cn") or "").strip() and info.get("cn"):
+        entry["cn"] = info["cn"]
+        filled.append("cn")
+    if filled:
+        entry["dict_filled"] = filled
+    return filled
 
 
 def _cleanup_tmp(max_age: float = 24 * 3600) -> None:
@@ -87,6 +109,9 @@ async def preview_pdf(
 
     existing = crud.word_index(db)
     entries = parsed["entries"]
+    with dict_db.connection() as dict_conn:
+        for entry in entries:
+            _fill_from_dict(entry, dict_conn)
     for entry in entries:
         validate_entry(entry, existing)
 
@@ -146,31 +171,34 @@ def commit_pdf(
     created_words: list[str] = []
     created_cns: list[str] = []
 
-    for entry in payload.entries:
-        if entry.action == "skip":
-            skipped += 1
-            continue
-        word = entry.word.strip()
-        cn = entry.cn.strip()
-        if not word or not cn:
-            skipped += 1
-            continue
-        data = entry.model_dump()
-        data["word"] = word
-        data["cn"] = cn
-        if entry.action == "overwrite" and entry.existing_id:
-            target = crud.get_word(db, entry.existing_id)
-            if target:
-                crud.overwrite_import_word(db, target, data, name)
-                updated += 1
+    with dict_db.connection() as dict_conn:
+        for entry in payload.entries:
+            if entry.action == "skip":
+                skipped += 1
                 continue
-        if crud.get_word_by_word(db, word):
-            skipped += 1
-            continue
-        crud.create_import_word(db, payload.list_no, data, name)
-        created_words.append(word)
-        created_cns.append(cn)
-        inserted += 1
+            data = entry.model_dump()
+            data["word"] = entry.word.strip()
+            data["cn"] = entry.cn.strip()
+            _fill_from_dict(data, dict_conn)
+            word = (data.get("word") or "").strip()
+            cn = (data.get("cn") or "").strip()
+            if not word or not cn:
+                skipped += 1
+                continue
+            data["cn"] = cn
+            if entry.action == "overwrite" and entry.existing_id:
+                target = crud.get_word(db, entry.existing_id)
+                if target:
+                    crud.overwrite_import_word(db, target, data, name)
+                    updated += 1
+                    continue
+            if crud.get_word_by_word(db, word):
+                skipped += 1
+                continue
+            crud.create_import_word(db, payload.list_no, data, name)
+            created_words.append(word)
+            created_cns.append(cn)
+            inserted += 1
 
     db.commit()
 

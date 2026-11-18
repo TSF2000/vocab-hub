@@ -21,6 +21,7 @@ from .routers import (
     auth,
     admin,
     practice,
+    dict as dict_router,
 )
 
 app = FastAPI(title="vocab-hub", version="1.0.0")
@@ -59,6 +60,7 @@ app.include_router(quiz.router)
 app.include_router(files.router)
 app.include_router(marks.router)
 app.include_router(import_pdf.router)
+app.include_router(dict_router.router)
 
 
 @app.on_event("startup")
