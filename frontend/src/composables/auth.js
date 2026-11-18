@@ -14,6 +14,9 @@ export const authState = reactive({
 
 export const isLoggedIn = computed(() => !!authState.user)
 export const isAdmin = computed(() => authState.user?.role === 'admin')
+export const isTeacher = computed(() => authState.user?.role === 'teacher')
+export const isStaff = computed(() => ['admin', 'teacher'].includes(authState.user?.role))
+export const mustChangePassword = computed(() => !!authState.user?.must_change_password)
 
 export const fetchMe = async () => {
   try {

@@ -7,9 +7,12 @@
           <router-link to="/" class="nav-link" :class="{ active: $route.path === '/' }">单词学习</router-link>
           <router-link to="/dict" class="nav-link" :class="{ active: $route.path === '/dict' }">词典</router-link>
           <router-link v-if="isLoggedIn" to="/quiz" class="nav-link" :class="{ active: $route.path === '/quiz' }">翻译练习</router-link>
+          <router-link v-if="isStudent" to="/assignments" class="nav-link" :class="{ active: $route.path.startsWith('/assignments') }">我的作业</router-link>
+          <router-link v-if="isStudent" to="/schedule" class="nav-link" :class="{ active: $route.path === '/schedule' }">我的课表</router-link>
           <router-link v-if="isLoggedIn" to="/marks" class="nav-link" :class="{ active: $route.path === '/marks' }">复习本</router-link>
           <router-link v-if="isLoggedIn" to="/history" class="nav-link" :class="{ active: $route.path.startsWith('/history') }">练习历史</router-link>
           <router-link to="/files" class="nav-link" :class="{ active: $route.path === '/files' }">文件下载</router-link>
+          <router-link v-if="isStaff" to="/teacher" class="nav-link" :class="{ active: $route.path === '/teacher' }">教学管理</router-link>
           <router-link v-if="isAdmin" to="/admin" class="nav-link" :class="{ active: $route.path === '/admin' }">词库管理</router-link>
         </nav>
         <div class="topbar-right">
@@ -17,10 +20,13 @@
             <button class="user-chip">
               <span>{{ authState.user.username }}</span>
               <span v-if="isAdmin" class="role-tag">管理员</span>
+              <span v-else-if="isTeacher" class="role-tag">教师</span>
             </button>
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="password">修改密码</el-dropdown-item>
+                <el-dropdown-item v-if="isStudent" command="schedule">我的课表</el-dropdown-item>
+                <el-dropdown-item v-if="isStaff" command="teacher">教学管理</el-dropdown-item>
                 <el-dropdown-item v-if="isAdmin" command="admin">管理后台</el-dropdown-item>
                 <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
               </el-dropdown-menu>
@@ -47,7 +53,14 @@
       <router-view />
     </main>
 
-    <el-dialog v-model="passwordDialog" title="修改密码" width="420px">
+    <el-dialog
+      v-model="passwordDialog"
+      :title="forcedPassword ? '请修改初始密码' : '修改密码'"
+      width="420px"
+      :close-on-click-modal="!forcedPassword"
+      :close-on-press-escape="!forcedPassword"
+      :show-close="!forcedPassword"
+    >
       <el-form label-position="top" @submit.prevent>
         <el-form-item label="原密码">
           <el-input v-model="passwordForm.oldPassword" type="password" show-password autocomplete="current-password" />
@@ -58,10 +71,13 @@
         <el-form-item label="确认新密码">
           <el-input v-model="passwordForm.confirmPassword" type="password" show-password autocomplete="new-password" />
         </el-form-item>
-        <div class="password-hint">8-64 个字符，至少包含字母和数字。</div>
+        <div class="password-hint">
+          {{ forcedPassword ? '首次登录需先修改初始密码，修改后即可正常使用。' : '' }}
+          8-64 个字符，至少包含字母和数字。
+        </div>
       </el-form>
       <template #footer>
-        <el-button @click="passwordDialog = false">取消</el-button>
+        <el-button v-if="!forcedPassword" @click="passwordDialog = false">取消</el-button>
         <el-button type="primary" :loading="passwordSaving" @click="submitPassword">保存</el-button>
       </template>
     </el-dialog>
@@ -69,13 +85,16 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
   authState,
   isLoggedIn,
   isAdmin,
+  isTeacher,
+  isStaff,
+  mustChangePassword,
   fetchMe,
   logoutUser,
   changeOwnPassword
@@ -113,6 +132,19 @@ const setTheme = (key) => {
 const passwordDialog = ref(false)
 const passwordSaving = ref(false)
 const passwordForm = ref({ oldPassword: '', newPassword: '', confirmPassword: '' })
+const forcedPassword = computed(() => mustChangePassword.value)
+const isStudent = computed(() => authState.user?.role === 'student')
+
+watch(
+  mustChangePassword,
+  (forced) => {
+    if (forced) {
+      passwordForm.value = { oldPassword: '', newPassword: '', confirmPassword: '' }
+      passwordDialog.value = true
+    }
+  },
+  { immediate: true }
+)
 
 const onUserCommand = async (command) => {
   if (command === 'password') {
@@ -122,6 +154,14 @@ const onUserCommand = async (command) => {
   }
   if (command === 'admin') {
     router.push('/admin')
+    return
+  }
+  if (command === 'teacher') {
+    router.push('/teacher')
+    return
+  }
+  if (command === 'schedule') {
+    router.push('/schedule')
     return
   }
   if (command === 'logout') {
@@ -156,7 +196,7 @@ const submitPassword = async () => {
   passwordSaving.value = true
   try {
     await changeOwnPassword(form.oldPassword, form.newPassword)
-    authState.user = { ...authState.user, password_changed_at: '刚刚' }
+    authState.user = { ...authState.user, must_change_password: false, password_changed_at: '刚刚' }
     passwordDialog.value = false
     ElMessage.success('密码已修改，其他设备需要重新登录')
   } catch (error) {

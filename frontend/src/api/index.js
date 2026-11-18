@@ -40,6 +40,60 @@ export const createAdminUser = (data) => api.post('/admin/users', data)
 
 export const deleteAdminUser = (id) => api.delete(`/admin/users/${id}`)
 
+// Teacher: students and assignments
+export const getTeacherStudents = () => api.get('/teacher/students')
+
+export const createTeacherStudent = (data) => api.post('/teacher/students', data)
+
+export const bulkCreateStudents = (csvText) =>
+  api.post('/teacher/students/bulk', { csv_text: csvText }, { timeout: 120000 })
+
+export const resetStudentPassword = (id) =>
+  api.post(`/teacher/students/${id}/reset-password`)
+
+export const updateStudentStatus = (id, status) =>
+  api.patch(`/teacher/students/${id}/status`, { status })
+
+export const getStudentOverview = (id) => api.get(`/teacher/students/${id}/overview`)
+
+export const getWordLists = () => api.get('/word-lists')
+
+export const createAssignment = (data) => api.post('/teacher/assignments', data)
+
+export const getTeacherAssignments = () => api.get('/teacher/assignments')
+
+export const getMyAssignments = () => api.get('/assignments/mine')
+
+export const getAssignment = (id) => api.get(`/assignments/${id}`)
+
+// Lessons / schedule
+export const getTeacherSchedule = (params) => api.get('/teacher/schedule', { params })
+
+export const getStudentSchedule = (params) => api.get('/student/schedule', { params })
+
+export const getLesson = (id) => api.get(`/teacher/lessons/${id}`)
+
+export const createLesson = (data) => api.post('/teacher/lessons', data)
+
+export const updateLesson = (id, data) => api.patch(`/teacher/lessons/${id}`, data)
+
+export const createMakeup = (id, data) => api.post(`/teacher/lessons/${id}/makeup`, data)
+
+export const getStudentLessons = (id, params) =>
+  api.get(`/teacher/students/${id}/lessons`, { params })
+
+// Audit logs
+export const getLoginLogs = (params) => api.get('/admin/login-logs', { params })
+
+export const getAuditLogs = (params) => api.get('/admin/audit-logs', { params })
+
+export const getTeacherAuditLogs = (params) => api.get('/teacher/audit-logs', { params })
+
+export const getAuditActions = () => api.get('/admin/audit-logs/actions')
+
+export const exportAuditLogs = (params) =>
+  api.get('/admin/audit-logs/export', { params, responseType: 'blob', timeout: 120000 })
+
 // Practice sessions (server authoritative)
 export const startPracticeSession = (data) => api.post('/practice/sessions', data)
 

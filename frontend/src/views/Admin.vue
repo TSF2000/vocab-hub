@@ -10,7 +10,7 @@
       <div class="account-head">
         <div>
           <h2>账号管理</h2>
-          <div class="muted">仅管理员可创建账号，初始密码统一为 123456</div>
+          <div class="muted">管理员可创建学生、教师与管理员账号，初始密码统一为 123456</div>
         </div>
         <div class="account-tools">
           <label class="deleted-toggle">
@@ -32,6 +32,8 @@
           <div class="account-name">
             {{ account.username }}
             <span v-if="account.role === 'admin'" class="role">管理员</span>
+            <span v-else-if="account.role === 'teacher'" class="role">教师</span>
+            <span v-else class="role">学生</span>
             <span v-if="account.deleted_at" class="role deleted-role">已删除</span>
           </div>
           <div class="account-meta">
@@ -606,12 +608,13 @@
         </el-form-item>
         <el-form-item label="角色">
           <el-select v-model="accountForm.role" style="width: 100%">
-            <el-option label="普通用户" value="user" />
+            <el-option label="学生" value="student" />
+            <el-option label="教师" value="teacher" />
             <el-option label="管理员" value="admin" />
           </el-select>
         </el-form-item>
         <div class="fill-hint">
-          创建后初始密码为 123456，请线下告知使用者，并提醒登录后立即修改密码。
+          创建后初始密码为 123456；学生与教师首次登录时必须先修改密码。
         </div>
       </el-form>
       <template #footer>
@@ -654,7 +657,7 @@ const accountsLoading = ref(false)
 const includeDeleted = ref(false)
 const accountDialog = ref(false)
 const accountSaving = ref(false)
-const accountForm = reactive({ username: '', role: 'user' })
+const accountForm = reactive({ username: '', role: 'student' })
 
 const loadAccounts = async () => {
   accountsLoading.value = true
@@ -670,7 +673,7 @@ const loadAccounts = async () => {
 
 const openAccountCreate = () => {
   accountForm.username = ''
-  accountForm.role = 'user'
+  accountForm.role = 'student'
   accountDialog.value = true
 }
 

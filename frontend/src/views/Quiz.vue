@@ -721,6 +721,37 @@ const scheduleAutoNext = () => {
   }, 600)
 }
 
+const startAssignment = async (assignmentId) => {
+  loading.value = true
+  try {
+    const payload = { mode: mode.value, assignment_id: assignmentId, force: false }
+    let response
+    try {
+      response = await startPracticeSession(payload)
+    } catch (error) {
+      if (error?.response?.status === 409) {
+        await ElMessageBox.confirm(
+          '已有未完成的练习。开始作业练习会结束当前练习（旧练习保留在历史中），是否继续？',
+          '存在未完成练习',
+          { confirmButtonText: '开始作业', cancelButtonText: '取消', type: 'warning' }
+        )
+        response = await startPracticeSession({ ...payload, force: true })
+      } else {
+        throw error
+      }
+    }
+    activePayload.value = response.data
+    applyPayload(response.data)
+  } catch (error) {
+    if (error !== 'cancel') {
+      ElMessage.error(errorText(error, '开始作业失败'))
+    }
+    router.replace({ path: '/assignments' })
+  } finally {
+    loading.value = false
+  }
+}
+
 const startDueReview = async () => {
   loading.value = true
   try {
@@ -811,6 +842,17 @@ onMounted(async () => {
   loadCounts()
   loadFamiliarIds()
   window.addEventListener('keydown', onKeydown)
+  const assignmentId = Number(router.currentRoute.value.query.assignment || 0)
+  if (assignmentId) {
+    router.replace({ path: '/quiz' })
+    if (activeSession.value && activeSession.value.assignment_id === assignmentId) {
+      ElMessage.info('已恢复该作业的练习')
+      resumeActive()
+    } else {
+      startAssignment(assignmentId)
+    }
+    return
+  }
   if (router.currentRoute.value.query.due === '1') {
     router.replace({ path: '/quiz' })
     if (activeSession.value) {

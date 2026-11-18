@@ -3,7 +3,7 @@
     <section class="login-card">
       <div class="kicker">SIGN IN</div>
       <h1>登录 vocab-hub</h1>
-      <p class="hint">账号由管理员创建，初始密码请向管理员获取。</p>
+      <p class="hint">账号由老师或管理员创建，初始密码请向老师获取。</p>
 
       <el-form label-position="top" @submit.prevent="submit">
         <el-form-item label="用户名">
@@ -32,7 +32,7 @@
       </el-form>
 
       <div class="footnote">
-        还没有账号？请联系管理员在“词库管理 → 账号管理”中创建。
+        还没有账号？请联系老师创建；教师账号请联系管理员。
       </div>
     </section>
   </div>

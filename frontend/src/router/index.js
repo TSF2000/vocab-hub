@@ -9,7 +9,12 @@ const routes = [
   { path: '/marks', name: 'marks', component: () => import('../views/Marks.vue'), meta: { requiresAuth: true } },
   { path: '/history', name: 'history', component: () => import('../views/History.vue'), meta: { requiresAuth: true } },
   { path: '/history/:id', name: 'history-detail', component: () => import('../views/HistoryDetail.vue'), meta: { requiresAuth: true } },
+  { path: '/assignments', name: 'assignments', component: () => import('../views/Assignments.vue'), meta: { requiresAuth: true } },
   { path: '/files', name: 'files', component: () => import('../views/Files.vue') },
+  { path: '/teacher', name: 'teacher', component: () => import('../views/Teacher.vue'), meta: { requiresAuth: true, requiresStaff: true } },
+  { path: '/teacher/schedule', name: 'teacher-schedule', component: () => import('../views/Schedule.vue'), meta: { requiresAuth: true, requiresStaff: true } },
+  { path: '/teacher/audit', name: 'teacher-audit', component: () => import('../views/Audit.vue'), meta: { requiresAuth: true, requiresStaff: true } },
+  { path: '/schedule', name: 'my-schedule', component: () => import('../views/StudentSchedule.vue'), meta: { requiresAuth: true, requiresStudent: true } },
   { path: '/admin', name: 'admin', component: () => import('../views/Admin.vue'), meta: { requiresAuth: true, requiresAdmin: true } }
 ]
 
@@ -28,6 +33,12 @@ router.beforeEach(async (to) => {
     return { path: '/login', query: { redirect: to.fullPath } }
   }
   if (to.meta.requiresAdmin && authState.user?.role !== 'admin') {
+    return '/'
+  }
+  if (to.meta.requiresStaff && !['admin', 'teacher'].includes(authState.user?.role)) {
+    return '/'
+  }
+  if (to.meta.requiresStudent && authState.user?.role !== 'student') {
     return '/'
   }
   return true
