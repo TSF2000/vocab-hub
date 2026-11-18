@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """FastAPI application entry point."""
 import os
-import threading
+import uuid
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,7 +10,6 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
 from . import config
-from .database import init_db
 from .routers import (
     words,
     lists,
@@ -22,6 +21,10 @@ from .routers import (
     admin,
     practice,
     stats,
+    teacher,
+    assignments,
+    lessons,
+    audit,
     dict as dict_router,
 )
 
@@ -40,6 +43,16 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
 @app.middleware("http")
+async def request_id_middleware(request, call_next):
+    """Attach a request id to logs and echo it in the response."""
+    rid = (request.headers.get("x-request-id") or "")[:36] or uuid.uuid4().hex
+    request.state.request_id = rid
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = rid
+    return response
+
+
+@app.middleware("http")
 async def cache_headers(request, call_next):
     response = await call_next(request)
     path = request.url.path
@@ -54,6 +67,10 @@ async def cache_headers(request, call_next):
 
 app.include_router(auth.router)
 app.include_router(admin.router)
+app.include_router(teacher.router)
+app.include_router(assignments.router)
+app.include_router(lessons.router)
+app.include_router(audit.router)
 app.include_router(practice.router)
 app.include_router(stats.router)
 app.include_router(lists.router)
@@ -65,41 +82,9 @@ app.include_router(import_pdf.router)
 app.include_router(dict_router.router)
 
 
-@app.on_event("startup")
-def startup():
-    init_db()
-    threading.Thread(target=_prewarm_audio, daemon=True).start()
-    threading.Thread(target=_prewarm_ipa, daemon=True).start()
-
-
-def _prewarm_audio():
-    """Generate mp3s for words and Chinese meanings that have none, so the
-    first tap is instant (English first, then zh-CN to avoid TTS throttling)."""
-    from .database import SessionLocal
-    from .models import Word
-    from .services.audio import generate_missing_audio, generate_missing_example_audio
-
-    db = SessionLocal()
-    try:
-        words = [row[0] for row in db.query(Word.word).all()]
-        cns = [row[0] for row in db.query(Word.cn).all()]
-    finally:
-        db.close()
-    generate_missing_audio(words)
-    generate_missing_example_audio(cns, voice=config.TTS_VOICE_ZH)
-
-
-def _prewarm_ipa():
-    """Fill missing phonetic transcriptions so cards never show an empty slot."""
-    from .database import SessionLocal
-    from .services.phonetic import backfill_missing_ipa
-
-    db = SessionLocal()
-    try:
-        backfill_missing_ipa(db)
-    finally:
-        db.close()
-
+# 表结构迁移与缓存预热已拆到部署步骤，启动前需执行：
+#   python scripts/init_db.py
+#   python scripts/prewarm.py
 
 # Serve audio files
 if os.path.isdir(config.AUDIO_DIR):

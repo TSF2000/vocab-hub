@@ -10,9 +10,9 @@ vocab-hub 一键拉取部署脚本（Windows，计划任务开机自启）
     .\deploy.ps1 -Port 8080
     .\deploy.ps1 -RepoUrl https://github.com/TSF2000/vocab-hub.git -Branch master -Dir C:\vocab-hub
 
-重复执行即完成更新：拉取代码 -> 安装依赖 -> 构建前端 -> 迁移数据 -> 校验音频缓存 -> 重启服务。
+重复执行即完成更新：拉取代码 -> 安装依赖 -> 构建前端 -> 迁移数据 -> 初始化表结构 -> 校验音频缓存 -> 预热 -> 重启服务。
 backend\data、backend\audio 不在 git 中，更新不会覆盖数据库、资料和音频缓存。
-数据迁移会自动执行：未配置 MySQL 或连接失败时打印原因，服务回退到 SQLite。
+数据迁移会自动执行；配置了 MySQL 但连接失败时部署会中止，不再静默回退 SQLite。
 音频缓存校验会补齐缺失或损坏的单词发音、中文释义和例句语音；加 -SkipAudioCheck 可跳过。
 #>
 [CmdletBinding()]
@@ -50,6 +50,7 @@ if ($RunOnly) {
         Fail "虚拟环境不存在，请先执行 deploy.ps1 完成部署：$pythonExe"
     }
     Set-Location $backend
+    $env:TZ = "Asia/Shanghai"
     & $pythonExe -m uvicorn app.main:app --host 0.0.0.0 --port $Port
     exit
 }
@@ -178,12 +179,41 @@ Copy-Item -Recurse (Join-Path $frontend "dist") (Join-Path $backend "dist")
 
 # ---------- 数据迁移 ----------
 
-Write-Step "迁移 SQLite 数据到 MySQL（未配置或连接失败时自动回退 SQLite）"
+Write-Step "迁移 SQLite 数据到 MySQL"
 Push-Location $backend
 try {
+    $env:TZ = "Asia/Shanghai"
     & $pythonExe "scripts\migrate_sqlite_to_mysql.py"
     if ($LASTEXITCODE -ne 0) {
-        Write-Warn "MySQL 迁移未完成（退出码 $LASTEXITCODE），服务启动时会检测连接并使用 SQLite 兜底"
+        Write-Warn "MySQL 迁移未完成（退出码 $LASTEXITCODE），继续检查数据库连接"
+    }
+}
+finally {
+    Pop-Location
+}
+
+# ---------- 建表、引导与预热 ----------
+
+Write-Step "初始化数据库结构（幂等迁移、引导账号与词表）"
+Push-Location $backend
+try {
+    $env:TZ = "Asia/Shanghai"
+    & $pythonExe "scripts\init_db.py"
+    if ($LASTEXITCODE -ne 0) {
+        Fail "数据库初始化失败：请检查 backend\.env 中的 VOCAB_DB_URL 以及 MySQL 是否可用"
+    }
+}
+finally {
+    Pop-Location
+}
+
+Write-Step "预热音频与音标缓存"
+Push-Location $backend
+try {
+    $env:TZ = "Asia/Shanghai"
+    & $pythonExe "scripts\prewarm.py"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warn "预热脚本异常退出（$LASTEXITCODE），已跳过，不影响部署"
     }
 }
 finally {

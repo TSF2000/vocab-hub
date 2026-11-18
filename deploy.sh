@@ -16,8 +16,9 @@
 #   VOCAB_PYTHON    Python 命令，默认 python3
 #   VOCAB_SKIP_AUDIO_CHECK  设为 1 跳过音频缓存校验
 #
-# 重复执行即完成更新：拉取代码 -> 安装依赖 -> 构建前端 -> 校验音频缓存 -> 重启服务。
+# 重复执行即完成更新：拉取代码 -> 安装依赖 -> 构建前端 -> 迁移数据 -> 初始化表结构 -> 校验音频缓存 -> 预热 -> 重启服务。
 # backend/data、backend/audio 不在 git 中，更新不会覆盖数据库、资料和音频缓存。
+# 配置了 MySQL 但连接失败时部署会中止，不再静默回退 SQLite。
 # 音频缓存校验会补齐缺失或损坏的单词发音、中文释义和例句语音；首次补齐例句可能耗时数分钟。
 
 set -euo pipefail
@@ -174,7 +175,7 @@ fi
 
 # ---------- 数据迁移 ----------
 
-log "迁移 SQLite 数据到 MySQL（未配置或连接失败时回退 SQLite）"
+log "迁移 SQLite 数据到 MySQL"
 (
     if [ -f "$ENV_FILE" ]; then
         set -a
@@ -182,7 +183,31 @@ log "迁移 SQLite 数据到 MySQL（未配置或连接失败时回退 SQLite）
         set +a
     fi
     "$APP_DIR/backend/.venv/bin/python" "$APP_DIR/backend/scripts/migrate_sqlite_to_mysql.py"
-) || warn "MySQL 迁移未完成，服务启动时会检测连接并使用 SQLite 兜底"
+) || warn "MySQL 迁移未完成，继续检查数据库连接"
+
+# ---------- 建表、引导与预热 ----------
+
+log "初始化数据库结构（幂等迁移、引导账号与词表）"
+(
+    if [ -f "$ENV_FILE" ]; then
+        set -a
+        . "$ENV_FILE"
+        set +a
+    fi
+    export TZ=Asia/Shanghai
+    "$APP_DIR/backend/.venv/bin/python" "$APP_DIR/backend/scripts/init_db.py"
+) || die "数据库初始化失败：请检查 $ENV_FILE 中的 VOCAB_DB_URL 以及 MySQL 是否可用"
+
+log "预热音频与音标缓存"
+(
+    if [ -f "$ENV_FILE" ]; then
+        set -a
+        . "$ENV_FILE"
+        set +a
+    fi
+    export TZ=Asia/Shanghai
+    "$APP_DIR/backend/.venv/bin/python" "$APP_DIR/backend/scripts/prewarm.py"
+) || warn "预热脚本异常退出，已跳过，不影响部署"
 
 # ---------- 音频缓存校验 ----------
 
@@ -218,6 +243,7 @@ Type=simple
 User=${RUN_USER}
 WorkingDirectory=${APP_DIR}/backend
 Environment=PYTHONUNBUFFERED=1
+Environment=TZ=Asia/Shanghai
 EnvironmentFile=-${ENV_FILE}
 ExecStart=${APP_DIR}/backend/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port ${PORT}
 Restart=always
