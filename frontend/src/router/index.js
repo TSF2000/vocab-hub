@@ -3,6 +3,7 @@ import { authState, fetchMe } from '../composables/auth'
 
 const routes = [
   { path: '/', name: 'word-search', component: () => import('../views/WordSearch.vue') },
+  { path: '/dict', name: 'dict', component: () => import('../views/Dictionary.vue') },
   { path: '/login', name: 'login', component: () => import('../views/Login.vue') },
   { path: '/quiz', name: 'quiz', component: () => import('../views/Quiz.vue'), meta: { requiresAuth: true } },
   { path: '/marks', name: 'marks', component: () => import('../views/Marks.vue'), meta: { requiresAuth: true } },

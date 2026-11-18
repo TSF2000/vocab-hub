@@ -148,6 +148,8 @@ export const searchDict = (params) => api.get('/dict/search', { params })
 
 export const suggestDict = (params) => api.get('/dict/suggest', { params })
 
+export const getDictStats = () => api.get('/dict/stats')
+
 export const getDictAudio = (word) =>
   `/api/dict/audio?word=${encodeURIComponent(word)}`
 

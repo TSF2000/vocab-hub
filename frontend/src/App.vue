@@ -5,6 +5,7 @@
         <router-link to="/" class="logo">vocab-hub</router-link>
         <nav class="nav">
           <router-link to="/" class="nav-link" :class="{ active: $route.path === '/' }">单词学习</router-link>
+          <router-link to="/dict" class="nav-link" :class="{ active: $route.path === '/dict' }">词典</router-link>
           <router-link v-if="isLoggedIn" to="/quiz" class="nav-link" :class="{ active: $route.path === '/quiz' }">翻译练习</router-link>
           <router-link v-if="isLoggedIn" to="/marks" class="nav-link" :class="{ active: $route.path === '/marks' }">复习本</router-link>
           <router-link v-if="isLoggedIn" to="/history" class="nav-link" :class="{ active: $route.path.startsWith('/history') }">练习历史</router-link>
