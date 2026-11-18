@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Learning overview derived from existing practice tables."""
-from datetime import date, timedelta
+from datetime import timedelta
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import func
@@ -10,6 +10,8 @@ from .. import crud
 from ..database import get_db
 from ..deps import require_user
 from ..models import PracticeQuestion, PracticeSession, User
+from ..timeutil import now, today_str
+
 
 router = APIRouter(prefix="/api/stats", tags=["stats"])
 
@@ -19,7 +21,7 @@ def overview(
     db: Session = Depends(get_db),
     user: User = Depends(require_user),
 ):
-    today = date.today().isoformat()
+    today = today_str()
     base = (
         db.query(PracticeQuestion)
         .join(PracticeSession, PracticeQuestion.session_id == PracticeSession.id)
@@ -46,7 +48,7 @@ def overview(
         .all()
     )
     days = {row[0] for row in rows if row[0]}
-    cursor = date.today()
+    cursor = now().date()
     if cursor.isoformat() not in days:
         cursor -= timedelta(days=1)
     streak = 0

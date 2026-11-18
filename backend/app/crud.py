@@ -2,17 +2,17 @@
 """Database CRUD operations."""
 import json
 import re
-from datetime import datetime, timedelta
 from typing import Optional
 
 from sqlalchemy.orm import Session
 from sqlalchemy import func, or_
 
-from .models import Word, WordMark
+from .models import Assignment, AssignmentItem, Word, WordList, WordMark
+from .timeutil import future_str, now_str
 
 
-def now_str() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+def _due_after_minutes(minutes: int) -> str:
+    return future_str(minutes=minutes)
 
 
 def parse_pos(pos_str: str) -> list:
@@ -62,11 +62,19 @@ def has_roots_data(word: Word) -> bool:
 
 
 def get_word(db: Session, word_id: int) -> Optional[Word]:
-    return db.query(Word).filter(Word.id == word_id).first()
+    return (
+        db.query(Word)
+        .filter(Word.id == word_id, Word.deleted_at == "")
+        .first()
+    )
 
 
 def get_word_by_list_and_word(db: Session, list_no: int, word: str) -> Optional[Word]:
-    return db.query(Word).filter(Word.list_no == list_no, Word.word == word).first()
+    return (
+        db.query(Word)
+        .filter(Word.list_no == list_no, Word.word == word, Word.deleted_at == "")
+        .first()
+    )
 
 
 def list_words(
@@ -83,7 +91,7 @@ def list_words(
     roots: Optional[str] = None,
     user_id: Optional[int] = None,
 ) -> tuple[list[Word], int]:
-    q = db.query(Word)
+    q = db.query(Word).filter(Word.deleted_at == "")
 
     if list_nos:
         q = q.filter(Word.list_no.in_(list_nos))
@@ -150,10 +158,12 @@ def list_words(
 def get_lists(db: Session) -> list[dict]:
     rows = (
         db.query(Word.list_no, func.count(Word.id))
+        .filter(Word.deleted_at == "")
         .group_by(Word.list_no)
         .order_by(Word.list_no)
         .all()
     )
+
     return [{"list_no": r[0], "count": r[1]} for r in rows]
 
 
@@ -205,7 +215,7 @@ def get_words_by_lists(
     sources: Optional[list[str]] = None,
 ) -> list[Word]:
     """Get all words for quiz generation (no pagination)."""
-    q = db.query(Word)
+    q = db.query(Word).filter(Word.deleted_at == "")
     if list_nos:
         q = q.filter(Word.list_no.in_(list_nos))
     if sources:
@@ -217,6 +227,7 @@ def list_sources(db: Session) -> list[dict]:
     """Group words by source file for the study/practice filters."""
     rows = (
         db.query(Word.source, func.count(Word.id), func.min(Word.list_no))
+        .filter(Word.deleted_at == "")
         .group_by(Word.source)
         .all()
     )
@@ -226,6 +237,27 @@ def list_sources(db: Session) -> list[dict]:
     ]
     items.sort(key=lambda x: (x["list_no"], x["source"]))
     return items
+
+
+def _ensure_word_list(db: Session, source: str, list_no: int) -> None:
+    """Make sure a manually added word has a word list to belong to."""
+    exists = (
+        db.query(WordList.id)
+        .filter(WordList.source == source, WordList.list_no == list_no)
+        .first()
+    )
+    if exists:
+        return
+    label = "手动添加" if not source else source.rsplit(".", 1)[0]
+    db.add(
+        WordList(
+            title=f"List {list_no} · {label}",
+            curriculum_name=label,
+            list_no=list_no,
+            source=source,
+            created_at=now_str(),
+        )
+    )
 
 
 def create_word(db: Session, data: dict) -> Word:
@@ -246,6 +278,7 @@ def create_word(db: Session, data: dict) -> Word:
         example_hw=data.get("example_hw", "") or data["word"].strip(),
     )
     db.add(w)
+    _ensure_word_list(db, "", list_no)
     db.commit()
     db.refresh(w)
     return w
@@ -269,29 +302,60 @@ def update_word(db: Session, word: Word, data: dict) -> Word:
 
 
 def delete_word(db: Session, word: Word) -> None:
+    stamp = now_str()
     db.query(WordMark).filter(WordMark.word_id == word.id).delete()
-    db.delete(word)
+    word.deleted_at = stamp
     db.commit()
 
 
 def delete_words(db: Session, ids: list[int]) -> int:
     if not ids:
         return 0
+    stamp = now_str()
     db.query(WordMark).filter(WordMark.word_id.in_(ids)).delete(synchronize_session=False)
-    count = db.query(Word).filter(Word.id.in_(ids)).delete(synchronize_session=False)
+    count = (
+        db.query(Word)
+        .filter(Word.id.in_(ids), Word.deleted_at == "")
+        .update({Word.deleted_at: stamp}, synchronize_session=False)
+    )
     db.commit()
     return count
 
 
+def word_ids_in_open_assignments(db: Session, ids: list[int]) -> list[int]:
+    if not ids:
+        return []
+    rows = (
+        db.query(func.distinct(AssignmentItem.word_id))
+        .join(Assignment, Assignment.id == AssignmentItem.assignment_id)
+        .filter(
+            AssignmentItem.word_id.in_(ids),
+            Assignment.status.in_(("assigned", "in_progress")),
+        )
+        .all()
+    )
+    return [row[0] for row in rows]
+
+
 def word_ids_by_source(db: Session, source: str) -> list[int]:
-    rows = db.query(Word.id).filter(Word.source == source).all()
+    rows = (
+        db.query(Word.id)
+        .filter(Word.source == source, Word.deleted_at == "")
+        .all()
+    )
     return [r[0] for r in rows]
 
 
 def words_by_ids(db: Session, ids: list[int], limit: int = 20) -> list[Word]:
     if not ids:
         return []
-    return db.query(Word).filter(Word.id.in_(ids)).order_by(Word.id).limit(limit).all()
+    return (
+        db.query(Word)
+        .filter(Word.id.in_(ids), Word.deleted_at == "")
+        .order_by(Word.id)
+        .limit(limit)
+        .all()
+    )
 
 
 def _filtered_words_query(
@@ -300,7 +364,7 @@ def _filtered_words_query(
     sources: Optional[list[str]] = None,
     letter: Optional[str] = None,
 ):
-    q = db.query(Word)
+    q = db.query(Word).filter(Word.deleted_at == "")
     if sources:
         q = q.filter(Word.source.in_(sources))
     if letter:
@@ -405,7 +469,11 @@ def _missing_examples_query(
     sources: Optional[list[str]] = None,
     letter: Optional[str] = None,
 ):
-    q = db.query(Word).filter(or_(Word.example_en == "", Word.example_en.is_(None)))
+    q = db.query(Word).filter(
+        Word.deleted_at == "",
+        or_(Word.example_en == "", Word.example_en.is_(None)),
+    )
+
     if ids:
         q = q.filter(Word.id.in_(ids))
     if sources:
@@ -447,7 +515,7 @@ def get_word_by_word(db: Session, word: str) -> Optional[Word]:
     """Find any existing word (case-insensitive), preferring the smallest list number."""
     return (
         db.query(Word)
-        .filter(func.lower(Word.word) == word.strip().lower())
+        .filter(func.lower(Word.word) == word.strip().lower(), Word.deleted_at == "")
         .order_by(Word.list_no, Word.id)
         .first()
     )
@@ -456,7 +524,13 @@ def get_word_by_word(db: Session, word: str) -> Optional[Word]:
 def word_index(db: Session) -> dict[str, dict]:
     """Map lowercase word -> {id, list_no} for duplicate detection."""
     index: dict[str, dict] = {}
-    rows = db.query(Word.id, Word.word, Word.list_no).order_by(Word.list_no, Word.id).all()
+    rows = (
+        db.query(Word.id, Word.word, Word.list_no)
+        .filter(Word.deleted_at == "")
+        .order_by(Word.list_no, Word.id)
+        .all()
+    )
+
     for word_id, word, list_no in rows:
         key = (word or "").strip().lower()
         if key and key not in index:
@@ -555,10 +629,6 @@ def add_mark(
     return mark
 
 
-def _due_after_minutes(minutes: int) -> str:
-    return (datetime.now() + timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
-
-
 def advance_wrong_mark(
     db: Session,
     word_id: int,
@@ -580,7 +650,7 @@ def advance_wrong_mark(
         return "removed"
     mark.correct_streak = streak
     days = (1, 3, 7)[min(streak, 3) - 1]
-    mark.due_at = (datetime.now() + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    mark.due_at = future_str(days=days)
     if commit:
         db.commit()
     else:

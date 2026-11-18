@@ -7,7 +7,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..deps import require_user
+from ..deps import require_user_pending
 from ..models import AuthToken, User
 from ..schemas import LoginIn, PasswordChangeIn, UserOut
 from ..services.auth import (
@@ -21,6 +21,7 @@ from ..services.auth import (
     validate_new_password,
     verify_password,
 )
+from ..services.audit import log_audit, log_login
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -41,7 +42,11 @@ def login(
         .first()
     )
     if not user or not verify_password(payload.password or "", user.password_hash):
+        log_login(db, request, username, user, False, "bad_credentials")
         raise HTTPException(status_code=401, detail="用户名或密码错误")
+    if user.status != "active":
+        log_login(db, request, username, user, False, user.status)
+        raise HTTPException(status_code=403, detail="账号已停用，请联系老师")
 
     token = new_token()
     stamp = now_str()
@@ -56,6 +61,7 @@ def login(
     )
     user.last_login_at = stamp
     db.commit()
+    log_login(db, request, username, user, True, "")
 
     response.set_cookie(
         COOKIE_NAME,
@@ -87,16 +93,17 @@ def logout(
 
 
 @router.get("/me", response_model=UserOut)
-def me(user: User = Depends(require_user)):
+def me(user: User = Depends(require_user_pending)):
     return user
 
 
 @router.post("/password", status_code=204)
 def change_password(
     payload: PasswordChangeIn,
+    request: Request,
     vocab_session: Optional[str] = Cookie(default=None, alias=COOKIE_NAME),
     db: Session = Depends(get_db),
-    user: User = Depends(require_user),
+    user: User = Depends(require_user_pending),
 ):
     if not verify_password(payload.old_password or "", user.password_hash):
         raise HTTPException(status_code=400, detail="原密码错误")
@@ -104,13 +111,25 @@ def change_password(
     if error:
         raise HTTPException(status_code=400, detail=error)
 
+    was_forced = bool(user.must_change_password)
     user.password_hash = hash_password(payload.new_password)
     user.password_changed_at = now_str()
+    user.must_change_password = 0
     current_hash = hash_token(vocab_session or "")
     db.query(AuthToken).filter(
         AuthToken.user_id == user.id,
         AuthToken.token_hash != current_hash,
         AuthToken.revoked_at == "",
     ).update({AuthToken.revoked_at: now_str()}, synchronize_session=False)
+    log_audit(
+        db,
+        user,
+        "user.password_change",
+        "user",
+        user.id,
+        user.id,
+        {"forced": was_forced},
+        request,
+    )
     db.commit()
     return Response(status_code=204)

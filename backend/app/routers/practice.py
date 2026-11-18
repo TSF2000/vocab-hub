@@ -3,17 +3,26 @@
 import json
 import random
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .. import crud
 from ..database import get_db
 from ..deps import require_user
-from ..models import PracticeQuestion, PracticeSession, User
+from ..models import (
+    Assignment,
+    AssignmentItem,
+    Lesson,
+    PracticeQuestion,
+    PracticeSession,
+    User,
+)
 from ..schemas import PracticeAdvanceIn, PracticeAnswerIn, PracticeStartIn
+from ..services.audit import log_audit
 from ..services.auth import now_str
 from ..services.quiz_service import generate_questions
+
 
 router = APIRouter(prefix="/api/practice", tags=["practice"])
 
@@ -54,6 +63,8 @@ def _summary(session: PracticeSession) -> dict:
         "started_at": session.started_at,
         "last_activity_at": session.last_activity_at,
         "finished_at": session.finished_at,
+        "assignment_id": session.assignment_id,
+        "lesson_id": session.lesson_id,
     }
 
 
@@ -91,6 +102,7 @@ def _active_session(db: Session, user_id: int) -> PracticeSession | None:
             PracticeSession.user_id == user_id,
             PracticeSession.status == _ACTIVE_STATUS,
             PracticeSession.superseded_at == "",
+            PracticeSession.deleted_at == "",
         )
         .order_by(PracticeSession.id.desc())
         .first()
@@ -100,7 +112,11 @@ def _active_session(db: Session, user_id: int) -> PracticeSession | None:
 def _owned_session(db: Session, session_id: int, user_id: int) -> PracticeSession:
     session = (
         db.query(PracticeSession)
-        .filter(PracticeSession.id == session_id, PracticeSession.user_id == user_id)
+        .filter(
+            PracticeSession.id == session_id,
+            PracticeSession.user_id == user_id,
+            PracticeSession.deleted_at == "",
+        )
         .first()
     )
     if not session:
@@ -153,6 +169,33 @@ def _clamp(value: int, low: int, high: int) -> int:
     return max(low, min(value, high))
 
 
+def _assignment_done_words(db: Session, assignment_id: int) -> int:
+    """Distinct assignment words answered correctly, deleted sessions included."""
+    return (
+        db.query(func.count(func.distinct(PracticeQuestion.word_id)))
+        .join(PracticeSession, PracticeQuestion.session_id == PracticeSession.id)
+        .filter(
+            PracticeSession.assignment_id == assignment_id,
+            PracticeQuestion.kind == "original",
+            PracticeQuestion.is_correct == 1,
+        )
+        .scalar()
+        or 0
+    )
+
+
+def _sync_assignment_status(db: Session, assignment_id: int, stamp: str) -> None:
+    assignment = db.get(Assignment, assignment_id)
+    if not assignment or assignment.status == "cancelled":
+        return
+    if assignment.status != "completed":
+        assignment.status = "in_progress"
+    db.flush()
+    if assignment.target_count and _assignment_done_words(db, assignment_id) >= assignment.target_count:
+        assignment.status = "completed"
+    assignment.updated_at = stamp
+
+
 @router.post("/sessions")
 def start_session(
     payload: PracticeStartIn,
@@ -161,6 +204,39 @@ def start_session(
 ):
     if payload.mode not in ("mix", "en2zh", "zh2en"):
         raise HTTPException(status_code=400, detail="无效的练习模式")
+
+    assignment = None
+    lesson_id = payload.lesson_id
+    if payload.assignment_id:
+        assignment = (
+            db.query(Assignment)
+            .filter(Assignment.id == payload.assignment_id)
+            .first()
+        )
+        if not assignment or assignment.student_id != user.id:
+            raise HTTPException(status_code=404, detail="作业不存在")
+        if assignment.status not in ("assigned", "in_progress"):
+            raise HTTPException(status_code=400, detail="该作业已结束")
+        items = (
+            db.query(AssignmentItem)
+            .filter(AssignmentItem.assignment_id == assignment.id)
+            .order_by(AssignmentItem.seq)
+            .all()
+        )
+        if not items:
+            raise HTTPException(status_code=400, detail="该作业没有单词")
+        payload.word_ids = [item.word_id for item in items]
+        payload.count = len(items)
+        # 作业上的课时归属是权威值，客户端传入不一致直接拒绝
+        if assignment.lesson_id:
+            if lesson_id and lesson_id != assignment.lesson_id:
+                raise HTTPException(status_code=400, detail="作业与课时不匹配")
+            lesson_id = assignment.lesson_id
+
+    if lesson_id:
+        lesson = db.get(Lesson, lesson_id)
+        if not lesson or lesson.student_id != user.id:
+            raise HTTPException(status_code=404, detail="课时不存在")
 
     active = _active_session(db, user.id)
     if active and not payload.force:
@@ -212,9 +288,15 @@ def start_session(
         last_activity_at=stamp,
         finished_at="",
         superseded_at="",
+        assignment_id=payload.assignment_id,
+        lesson_id=lesson_id,
+        deleted_at="",
     )
     db.add(session)
     db.flush()
+    if assignment:
+        assignment.status = "in_progress"
+        assignment.updated_at = stamp
 
     for position, question in enumerate(questions):
         db.add(
@@ -388,6 +470,8 @@ def answer_question(
         payload.elapsed_seconds or 0, 0, 600
     )
     session.last_activity_at = now_str()
+    if session.assignment_id:
+        _sync_assignment_status(db, session.assignment_id, session.last_activity_at)
     db.commit()
     db.refresh(session)
 
@@ -442,6 +526,8 @@ def advance_session(
         session.status = "completed"
         session.current_position = total
         session.finished_at = stamp
+        if session.assignment_id:
+            _sync_assignment_status(db, session.assignment_id, stamp)
     else:
         session.current_position = next_position
     session.last_activity_at = stamp
@@ -485,7 +571,11 @@ def list_sessions(
 ):
     if status and status not in ("completed", "abandoned", "interrupted"):
         raise HTTPException(status_code=400, detail="无效的状态筛选")
-    query = db.query(PracticeSession).filter(PracticeSession.user_id == user.id)
+    query = db.query(PracticeSession).filter(
+        PracticeSession.user_id == user.id,
+        PracticeSession.deleted_at == "",
+    )
+
     if status:
         query = query.filter(PracticeSession.status == status)
     if mode:
@@ -532,13 +622,26 @@ def session_detail(
 @router.delete("/sessions/{session_id}", status_code=204)
 def delete_session(
     session_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(require_user),
 ):
     session = _owned_session(db, session_id, user.id)
-    db.query(PracticeQuestion).filter(
-        PracticeQuestion.session_id == session.id
-    ).delete(synchronize_session=False)
-    db.delete(session)
+    stamp = now_str()
+    session.deleted_at = stamp
+    log_audit(
+        db,
+        user,
+        "session.delete",
+        "session",
+        session.id,
+        user.id,
+        {
+            "assignment_id": session.assignment_id,
+            "status": session.status,
+            "question_count": session.question_count,
+        },
+        request,
+    )
     db.commit()
     return Response(status_code=204)

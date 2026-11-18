@@ -5,7 +5,7 @@ import os
 import threading
 import time
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -27,6 +27,7 @@ from ..schemas import (
     WordOut,
     WordUpsert,
 )
+from ..services.audit import log_audit
 from ..services.audio import audio_path, example_audio_path, ensure_example_audio, ensure_word_audio
 from ..services.dictionary import fetch_dictionary, fetch_roots_kin_local
 from ..services.examples import fetch_examples, fetch_one, local_model_status
@@ -299,10 +300,28 @@ def update_word(
 @router.post("/batch-delete")
 def batch_delete_words(
     payload: BatchDeleteIn,
+    request: Request,
     db: Session = Depends(get_db),
-    _admin: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
+    blocked = crud.word_ids_in_open_assignments(db, payload.ids)
+    if blocked:
+        raise HTTPException(
+            status_code=409,
+            detail=f"以下单词仍被未完成作业引用，不能删除：{blocked[:10]}",
+        )
     deleted = crud.delete_words(db, payload.ids)
+    log_audit(
+        db,
+        admin,
+        "word.delete",
+        "word",
+        None,
+        None,
+        {"ids": payload.ids[:100], "deleted": deleted},
+        request,
+    )
+    db.commit()
     return {"deleted": deleted}
 
 
@@ -469,13 +488,27 @@ def clear_example(
 @router.delete("/{word_id}", status_code=204)
 def delete_word(
     word_id: int,
+    request: Request,
     db: Session = Depends(get_db),
-    _admin: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
     w = crud.get_word(db, word_id)
     if not w:
         raise HTTPException(status_code=404, detail="Word not found")
+    if crud.word_ids_in_open_assignments(db, [word_id]):
+        raise HTTPException(status_code=409, detail="该单词仍被未完成作业引用")
     crud.delete_word(db, w)
+    log_audit(
+        db,
+        admin,
+        "word.delete",
+        "word",
+        word_id,
+        None,
+        {"word": w.word, "list_no": w.list_no},
+        request,
+    )
+    db.commit()
 
 
 @router.get("/{word_id}", response_model=WordOut)

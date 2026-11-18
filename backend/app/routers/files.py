@@ -2,7 +2,7 @@
 """Source file router: list / preview / download materials."""
 import os
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -10,6 +10,7 @@ from .. import config, crud
 from ..database import get_db
 from ..deps import require_admin
 from ..models import User
+from ..services.audit import log_audit
 
 router = APIRouter(prefix="/api/files", tags=["files"])
 
@@ -74,10 +75,11 @@ def download_file(name: str):
 @router.delete("/{name}")
 def delete_file(
     name: str,
+    request: Request,
     confirm: bool = False,
     with_words: bool = False,
     db: Session = Depends(get_db),
-    _admin: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
     # The UI asks the user to confirm first; the backend requires the same flag
     # so an accidental bare DELETE cannot remove files or words.
@@ -87,6 +89,23 @@ def delete_file(
     deleted_words = 0
     if with_words:
         ids = crud.word_ids_by_source(db, name)
+        blocked = crud.word_ids_in_open_assignments(db, ids)
+        if blocked:
+            raise HTTPException(
+                status_code=409,
+                detail=f"该文件中的单词仍被未完成作业引用，不能删除：{blocked[:10]}",
+            )
         deleted_words = crud.delete_words(db, ids)
     os.remove(path)
+    log_audit(
+        db,
+        admin,
+        "file.delete",
+        "file",
+        None,
+        None,
+        {"name": name, "with_words": bool(with_words), "deleted_words": deleted_words},
+        request,
+    )
+    db.commit()
     return {"deleted": True, "deleted_words": deleted_words}

@@ -29,14 +29,33 @@ def get_optional_user(
         return None
     return (
         db.query(User)
-        .filter(User.id == row.user_id, User.deleted_at == "")
+        .filter(
+            User.id == row.user_id,
+            User.deleted_at == "",
+            User.status == "active",
+        )
         .first()
     )
+
+
+def require_user_pending(user: Optional[User] = Depends(get_optional_user)) -> User:
+    """Authenticated user, even when a forced password change is pending."""
+    if not user:
+        raise HTTPException(status_code=401, detail="请先登录")
+    return user
 
 
 def require_user(user: Optional[User] = Depends(get_optional_user)) -> User:
     if not user:
         raise HTTPException(status_code=401, detail="请先登录")
+    if user.must_change_password:
+        raise HTTPException(status_code=403, detail="请先修改初始密码")
+    return user
+
+
+def require_staff(user: User = Depends(require_user)) -> User:
+    if user.role not in ("admin", "teacher"):
+        raise HTTPException(status_code=403, detail="需要教师或管理员权限")
     return user
 
 
@@ -44,3 +63,4 @@ def require_admin(user: User = Depends(require_user)) -> User:
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="需要管理员权限")
     return user
+
