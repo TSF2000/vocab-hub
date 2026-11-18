@@ -4,7 +4,8 @@ import base64
 import hashlib
 import hmac
 import secrets
-from datetime import datetime, timedelta
+
+from ..timeutil import future_str as _future_str, now_str as _now_str
 
 INITIAL_PASSWORD = "123456"
 PBKDF2_ITERATIONS = 260000
@@ -13,11 +14,12 @@ SESSION_DAYS = 30
 
 
 def now_str() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return _now_str()
 
 
 def future_str(days: int = SESSION_DAYS) -> str:
-    return (datetime.now() + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
+    return _future_str(days=days)
+
 
 
 def hash_password(password: str) -> str:

@@ -340,7 +340,9 @@ class PasswordChangeIn(BaseModel):
 class UserOut(BaseModel):
     id: int
     username: str
-    role: str = "user"
+    role: str = "student"
+    status: str = "active"
+    must_change_password: int = 0
     created_at: str = ""
     last_login_at: str = ""
     password_changed_at: str = ""
@@ -352,7 +354,97 @@ class UserOut(BaseModel):
 
 class AdminUserCreate(BaseModel):
     username: str
-    role: str = "user"
+    role: str = "student"
+    teacher_id: Optional[int] = None
+    display_name: str = ""
+    stage: str = ""
+    grade: str = ""
+    target_exam: str = ""
+    target_date: str = ""
+
+
+class TeacherStudentCreate(BaseModel):
+    username: str
+    display_name: str = ""
+    stage: str = ""
+    grade: str = ""
+    target_exam: str = ""
+    target_date: str = ""
+    textbook: str = ""
+
+
+class BulkStudentsIn(BaseModel):
+    csv_text: str = ""
+
+
+class StudentStatusIn(BaseModel):
+    status: str  # active | suspended | graduated
+
+
+class WordListOut(BaseModel):
+    id: int
+    title: str
+    curriculum_name: str = ""
+    stage: str = ""
+    list_no: int
+    source: str = ""
+    word_count: int = 0
+
+    class Config:
+        from_attributes = True
+
+
+class AssignmentCreate(BaseModel):
+    student_id: int
+    word_list_id: int
+    title: str = ""
+    due_at: str = ""
+    note: str = ""
+    lesson_id: Optional[int] = None
+
+
+class AssignmentOut(BaseModel):
+    id: int
+    teacher_id: int
+    student_id: int
+    word_list_id: int
+    title: str
+    status: str
+    assigned_at: str = ""
+    due_at: str = ""
+    target_count: int = 0
+    completed_count: int = 0
+    lesson_id: Optional[int] = None
+    note: str = ""
+    created_at: str = ""
+
+
+# ---------------------------------------------------------------- lessons
+
+class LessonCreateIn(BaseModel):
+    student_id: int
+    starts_at: str
+    ends_at: str
+    lesson_type: str = "regular"
+    location: str = ""
+    note: str = ""
+
+
+class LessonUpdateIn(BaseModel):
+    starts_at: Optional[str] = None
+    ends_at: Optional[str] = None
+    status: Optional[str] = None
+    location: Optional[str] = None
+    note: Optional[str] = None
+    reason: str = ""
+
+
+class MakeupCreateIn(BaseModel):
+    starts_at: str
+    ends_at: str
+    location: str = ""
+    note: str = ""
+    reason: str = ""
 
 
 # ---------------------------------------------------------------- practice sessions
@@ -366,6 +458,8 @@ class PracticeStartIn(BaseModel):
     only_wrong: bool = False
     wrong_due: bool = False
     word_ids: list[int] = []
+    assignment_id: Optional[int] = None
+    lesson_id: Optional[int] = None
     force: bool = False
 
 

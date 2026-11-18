@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """SQLAlchemy models."""
-from sqlalchemy import Column, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Column, DateTime, Index, Integer, String, Text, UniqueConstraint
 
 from .database import Base
+from .timeutil import now
 
 _MYSQL = {"mysql_charset": "utf8mb4", "mysql_collate": "utf8mb4_unicode_ci"}
 
@@ -29,6 +30,7 @@ class Word(Base):
     example_hw = Column(String(255), default="")
     source = Column(String(255), default="")  # original material file, e.g. List 20.pdf
     created_at = Column(String(32), default="")
+    deleted_at = Column(String(32), default="", index=True)
 
     def __repr__(self):
         return f"<Word {self.list_no}.{self.word}>"
@@ -43,11 +45,96 @@ class User(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     username = Column(String(64), nullable=False, unique=True, index=True)
     password_hash = Column(String(255), nullable=False)
-    role = Column(String(16), nullable=False, default="user", index=True)  # admin | user
+    role = Column(String(16), nullable=False, default="user", index=True)  # admin | teacher | student
+    status = Column(String(16), nullable=False, default="active", index=True)  # active | suspended | graduated
+    must_change_password = Column(Integer, nullable=False, default=0)
+    created_by = Column(Integer, nullable=False, default=0)
     created_at = Column(String(32), default="")
     last_login_at = Column(String(32), default="")
     password_changed_at = Column(String(32), default="")
     deleted_at = Column(String(32), default="")
+
+
+class StudentProfile(Base):
+    """Student-specific attributes; one main teacher per student for now."""
+
+    __tablename__ = "student_profiles"
+    __table_args__ = _MYSQL
+
+    user_id = Column(Integer, primary_key=True)
+    teacher_id = Column(Integer, nullable=False, index=True)
+    display_name = Column(String(64), default="")
+    stage = Column(String(16), default="")
+    grade = Column(String(16), default="")
+    target_exam = Column(String(64), default="")
+    target_date = Column(String(32), default="")
+    textbook = Column(String(128), default="")
+    timezone = Column(String(32), default="Asia/Shanghai")
+    notes = Column(Text, default="")
+    created_at = Column(String(32), default="")
+    updated_at = Column(String(32), default="")
+
+
+class WordList(Base):
+    """A curated list of words; words keep their home list via list_no/source."""
+
+    __tablename__ = "word_lists"
+    __table_args__ = (
+        UniqueConstraint("source", "list_no", name="uq_word_list_source_no"),
+        _MYSQL,
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    title = Column(String(128), default="")
+    curriculum_name = Column(String(128), default="")
+    stage = Column(String(16), default="")
+    list_no = Column(Integer, nullable=False, index=True)
+    source = Column(String(255), default="", index=True)
+    created_at = Column(String(32), default="")
+
+
+class Assignment(Base):
+    """A word-list assignment for one student."""
+
+    __tablename__ = "assignments"
+    __table_args__ = (
+        Index("ix_assignments_student_status", "student_id", "status"),
+        Index("ix_assignments_teacher_status", "teacher_id", "status"),
+        _MYSQL,
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    teacher_id = Column(Integer, nullable=False, index=True)
+    student_id = Column(Integer, nullable=False, index=True)
+    word_list_id = Column(Integer, nullable=False, index=True)
+    title = Column(String(128), default="")
+    status = Column(String(16), nullable=False, default="assigned")  # assigned | in_progress | completed | cancelled
+    assigned_at = Column(String(32), default="")
+    due_at = Column(String(32), default="")
+    target_count = Column(Integer, default=0)
+    lesson_id = Column(Integer, nullable=True, index=True)
+    note = Column(Text, default="")
+    created_at = Column(String(32), default="")
+    updated_at = Column(String(32), default="")
+
+
+class AssignmentItem(Base):
+    """Immutable snapshot of the words assigned to a student."""
+
+    __tablename__ = "assignment_items"
+    __table_args__ = (
+        UniqueConstraint("assignment_id", "word_id", name="uq_assignment_word"),
+        Index("ix_assignment_items_assignment_seq", "assignment_id", "seq"),
+        _MYSQL,
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    assignment_id = Column(Integer, nullable=False, index=True)
+    word_id = Column(Integer, nullable=False, index=True)
+    word = Column(String(255), default="")
+    cn = Column(Text, default="")
+    seq = Column(Integer, default=0)
+
 
 
 class AuthToken(Base):
@@ -92,6 +179,10 @@ class PracticeSession(Base):
     last_activity_at = Column(String(32), default="")
     finished_at = Column(String(32), default="")
     superseded_at = Column(String(32), default="")
+    assignment_id = Column(Integer, nullable=True, index=True)
+    lesson_id = Column(Integer, nullable=True, index=True)
+    deleted_at = Column(String(32), default="", index=True)
+
 
 
 class PracticeQuestion(Base):
@@ -139,3 +230,106 @@ class WordMark(Base):
 
     def __repr__(self):
         return f"<WordMark {self.kind}:{self.word_id}>"
+
+
+class LoginLog(Base):
+    """Append-only login attempts. IP/UA support security investigation."""
+
+    __tablename__ = "login_logs"
+    __table_args__ = (
+        Index("ix_login_logs_created", "created_at", "id"),
+        Index("ix_login_logs_user_created", "user_id", "created_at"),
+        _MYSQL,
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(Integer, nullable=True, index=True)
+    username_attempt = Column(String(64), default="")
+    success = Column(Integer, nullable=False, default=0)
+    failure_reason = Column(String(64), default="")
+    ip = Column(String(45), default="")
+    user_agent = Column(String(255), default="")
+    device_type = Column(String(16), default="unknown")
+    request_id = Column(String(36), default="")
+    created_at = Column(String(32), default="")
+
+
+class AuditLog(Base):
+    """Append-only operation log for sensitive actions."""
+
+    __tablename__ = "audit_logs"
+    __table_args__ = (
+        Index("ix_audit_logs_created", "created_at", "id"),
+        Index("ix_audit_logs_actor_created", "actor_id", "created_at"),
+        Index("ix_audit_logs_target_user_created", "target_user_id", "created_at"),
+        Index("ix_audit_logs_action_created", "action", "created_at"),
+        _MYSQL,
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    actor_id = Column(Integer, nullable=True, index=True)
+    actor_role = Column(String(16), default="")
+    action = Column(String(64), nullable=False, index=True)
+    target_type = Column(String(32), default="")
+    target_id = Column(Integer, nullable=True)
+    target_user_id = Column(Integer, nullable=True, index=True)
+    detail = Column(Text, default="{}")
+    ip = Column(String(45), default="")
+    user_agent = Column(String(255), default="")
+    request_id = Column(String(36), default="")
+    created_at = Column(String(32), default="")
+
+
+class Lesson(Base):
+    """One scheduled lesson between a teacher and a student.
+
+    Times are naive Asia/Shanghai datetimes. Rescheduling updates the same
+    row; every change is appended to lesson_changes.
+    """
+
+    __tablename__ = "lessons"
+    __table_args__ = (
+        Index("ix_lessons_teacher_start", "teacher_id", "starts_at"),
+        Index("ix_lessons_student_start", "student_id", "starts_at"),
+        Index("ix_lessons_status_start", "status", "starts_at"),
+        _MYSQL,
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    teacher_id = Column(Integer, nullable=False, index=True)
+    student_id = Column(Integer, nullable=False, index=True)
+    starts_at = Column(DateTime, nullable=False)
+    ends_at = Column(DateTime, nullable=False)
+    status = Column(String(16), nullable=False, default="scheduled")  # scheduled | completed | leave | cancelled
+    lesson_type = Column(String(16), nullable=False, default="regular")  # regular | makeup | trial
+    original_lesson_id = Column(Integer, nullable=True)
+    location = Column(String(32), default="")
+    note = Column(Text, default="")
+    created_by = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, default=now)
+    updated_at = Column(DateTime, default=now, onupdate=now)
+
+
+class LessonChange(Base):
+    """Append-only lesson history (reschedule/leave/cancel/complete/makeup)."""
+
+    __tablename__ = "lesson_changes"
+    __table_args__ = (
+        Index("ix_lesson_changes_lesson_created", "lesson_id", "created_at"),
+        Index("ix_lesson_changes_operator_created", "operator_id", "created_at"),
+        _MYSQL,
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    lesson_id = Column(Integer, nullable=False, index=True)
+    change_type = Column(String(24), nullable=False)
+    old_starts_at = Column(DateTime, nullable=True)
+    old_ends_at = Column(DateTime, nullable=True)
+    new_starts_at = Column(DateTime, nullable=True)
+    new_ends_at = Column(DateTime, nullable=True)
+    old_status = Column(String(16), nullable=True)
+    new_status = Column(String(16), nullable=True)
+    operator_id = Column(Integer, nullable=False, default=0)
+    reason = Column(String(255), default="")
+    created_at = Column(DateTime, default=now)
+

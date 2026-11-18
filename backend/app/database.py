@@ -13,8 +13,9 @@ os.makedirs(config.DATA_DIR, exist_ok=True)
 
 
 def _sqlite_engine():
+    url = config.DB_URL if config.DB_URL.startswith("sqlite") else config.SQLITE_URL
     return create_engine(
-        config.SQLITE_URL,
+        url,
         connect_args={"check_same_thread": False},
         echo=False,
     )
@@ -23,8 +24,8 @@ def _sqlite_engine():
 def _build_engine():
     """SQLite uses thread-agnostic connections; MySQL needs a resilient pool.
 
-    未配置 MySQL 时直接使用 SQLite；配置了但连接失败时打印原因并回退到
-    SQLite，保证服务仍能启动，修复配置后重启即可切回 MySQL。
+    未配置 MySQL 时使用 SQLite；配置了但连接失败时直接报错，避免生产环境
+    在无提示的情况下把数据写进另一份 SQLite。
     """
     if not os.environ.get("VOCAB_DB_URL"):
         print(f"[db] 未配置 VOCAB_DB_URL，使用 SQLite：{config.SQLITE_URL}")
@@ -39,20 +40,23 @@ def _build_engine():
         pool_pre_ping=True,
         pool_recycle=3600,
         echo=False,
+        pool_size=5,
+        max_overflow=10,
     )
     try:
         with mysql_engine.connect() as conn:
             conn.execute(text("SELECT 1"))
-    except Exception as exc:  # noqa: BLE001 - 启动阶段兜底
+    except Exception as exc:  # noqa: BLE001 - fail fast instead of diverging data
         mysql_engine.dispose()
         print(f"[db] MySQL 连接失败：{type(exc).__name__}: {exc}")
         print(f"[db] 目标：{safe_url}")
-        print(f"[db] 已回退到 SQLite：{config.SQLITE_URL}")
-        print("[db] 修复 VOCAB_DB_URL 后重启服务即可切回 MySQL；期间写入会落在 SQLite。")
-        return _sqlite_engine()
+        raise RuntimeError(
+            "MySQL 连接失败，已停止启动；请修复 VOCAB_DB_URL 后重启。"
+        ) from exc
 
     print(f"[db] 使用 MySQL：{safe_url}")
     return mysql_engine
+
 
 
 engine = _build_engine()
@@ -216,6 +220,154 @@ def _migrate_word_marks_review(conn) -> None:
         )
 
 
+def _table_columns(conn, table: str) -> set[str]:
+    try:
+        return {col["name"] for col in inspect(conn).get_columns(table)}
+    except Exception:
+        return set()
+
+
+def _add_column(conn, table: str, column: str, ddl: str) -> None:
+    if column not in _table_columns(conn, table):
+        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {ddl}"))
+
+
+def _table_indexes(conn, table: str) -> set[str]:
+    try:
+        return {idx["name"] for idx in inspect(conn).get_indexes(table)}
+    except Exception:
+        return set()
+
+
+def _ensure_index(conn, table: str, name: str, columns: str) -> None:
+    if name in _table_indexes(conn, table):
+        return
+    if conn.dialect.name == "sqlite":
+        conn.execute(text(f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({columns})"))
+    else:
+        conn.execute(text(f"ALTER TABLE {table} ADD INDEX {name} ({columns})"))
+
+
+def _migrate_identity_and_sessions(conn) -> None:
+    """Add role/status/session fields and move legacy `user` to `student`."""
+    if "users" in inspect(conn).get_table_names():
+        _add_column(conn, "users", "status", "status VARCHAR(16) NOT NULL DEFAULT 'active'")
+        _add_column(
+            conn,
+            "users",
+            "must_change_password",
+            "must_change_password INTEGER NOT NULL DEFAULT 0",
+        )
+        _add_column(conn, "users", "created_by", "created_by INTEGER NOT NULL DEFAULT 0")
+        conn.execute(text("UPDATE users SET role = 'student' WHERE role = 'user'"))
+
+    if "words" in inspect(conn).get_table_names():
+        _add_column(conn, "words", "deleted_at", "deleted_at VARCHAR(32) DEFAULT ''")
+        _ensure_index(conn, "words", "ix_words_deleted_at", "deleted_at")
+
+    if "practice_sessions" in inspect(conn).get_table_names():
+        _add_column(conn, "practice_sessions", "assignment_id", "assignment_id INTEGER NULL")
+        _add_column(conn, "practice_sessions", "deleted_at", "deleted_at VARCHAR(32) DEFAULT ''")
+        _ensure_index(conn, "practice_sessions", "ix_practice_sessions_assignment_id", "assignment_id")
+        _ensure_index(conn, "practice_sessions", "ix_practice_sessions_deleted_at", "deleted_at")
+
+
+def _migrate_lessons(conn) -> None:
+    """Add lesson links to assignments and practice sessions (idempotent)."""
+    tables = set(inspect(conn).get_table_names())
+    if "assignments" in tables:
+        _add_column(conn, "assignments", "lesson_id", "lesson_id INTEGER NULL")
+        _ensure_index(conn, "assignments", "ix_assignments_lesson_id", "lesson_id")
+    if "practice_sessions" in tables:
+        _add_column(conn, "practice_sessions", "lesson_id", "lesson_id INTEGER NULL")
+        _ensure_index(conn, "practice_sessions", "ix_practice_sessions_lesson_id", "lesson_id")
+
+
+def _backfill_word_lists() -> None:
+    """Create one word list per (source, list_no), idempotently."""
+    from .models import Word, WordList
+    from .services.auth import now_str
+
+    db = SessionLocal()
+    try:
+        pairs = (
+            db.query(Word.source, Word.list_no)
+            .filter(Word.list_no.isnot(None))
+            .distinct()
+            .all()
+        )
+        for source, list_no in pairs:
+            source = (source or "").strip()
+            label = f"List {list_no}"
+            stem = os.path.splitext(os.path.basename(source))[0] if source else ""
+            if not stem:
+                title = f"{label} · 手动添加"
+            elif stem.lower() == label.lower():
+                title = label
+            else:
+                title = f"{label} · {stem}"
+            exists = (
+                db.query(WordList)
+                .filter(WordList.source == source, WordList.list_no == list_no)
+                .first()
+            )
+            if exists:
+                if exists.title != title:
+                    exists.title = title
+                continue
+            db.add(
+                WordList(
+                    title=title,
+                    curriculum_name=stem or "未命名教材",
+                    stage="",
+                    list_no=list_no,
+                    source=source,
+                    created_at=now_str(),
+                )
+            )
+        db.commit()
+    finally:
+        db.close()
+
+
+def _backfill_student_profiles() -> None:
+    """Give every existing student a profile and a main teacher."""
+    from .models import StudentProfile, User
+    from .services.auth import now_str
+
+    db = SessionLocal()
+    try:
+        teacher = (
+            db.query(User)
+            .filter(User.role.in_(("admin", "teacher")), User.deleted_at == "")
+            .order_by(User.id)
+            .first()
+        )
+        if not teacher:
+            return
+        students = (
+            db.query(User)
+            .filter(User.role == "student", User.deleted_at == "")
+            .all()
+        )
+        for student in students:
+            if db.get(StudentProfile, student.id):
+                continue
+            db.add(
+                StudentProfile(
+                    user_id=student.id,
+                    teacher_id=teacher.id,
+                    display_name=student.username,
+                    timezone="Asia/Shanghai",
+                    created_at=now_str(),
+                    updated_at=now_str(),
+                )
+            )
+        db.commit()
+    finally:
+        db.close()
+
+
 def _ensure_admin_and_claim() -> None:
     """Create the bootstrap administrator and hand legacy marks to it."""
     from . import config
@@ -273,4 +425,8 @@ def init_db():
         _migrate(conn)
         _migrate_word_marks(conn)
         _migrate_word_marks_review(conn)
+        _migrate_identity_and_sessions(conn)
+        _migrate_lessons(conn)
     _ensure_admin_and_claim()
+    _backfill_word_lists()
+    _backfill_student_profiles()
