@@ -357,7 +357,47 @@ FastAPI 会：
 
 ## 7. 服务器一键部署
 
-仓库根目录提供两个一键脚本，重复执行即完成更新（拉取代码 → 安装依赖 → 预检/创建数据库 → 构建前端 → 构建词典 → 迁移数据 → 初始化表结构 → 校验音频缓存 → 重启服务）。`backend/data/`、`backend/audio/` 不在 git 中，更新不会覆盖数据库、资料和音频缓存。
+### 7.1 一键入口（推荐，新机器也只跑一次）
+
+仓库根目录提供与平台对应的入口脚本 `bootstrap.ps1`（Windows）和 `bootstrap.sh`（Linux）。入口只做三件事：识别当前环境、拉取最新代码、用子进程调用拉取后的 `deploy.ps1` / `deploy.sh`。因此即使本次拉取更新了部署脚本本身，也会在同一个进程中直接使用新版本，不需要再执行第二次。部署细节全部留在 `deploy.*` 中，后续调整部署流程不需要改入口。
+
+Windows（仓库根目录，管理员 PowerShell）：
+
+```powershell
+# 已有仓库：一条命令完成拉取和部署
+.\bootstrap.ps1
+
+# 全新机器：一条命令克隆并部署
+git clone https://github.com/TSF2000/vocab-hub.git vocab-hub; cd vocab-hub; .\bootstrap.ps1
+```
+
+参数会原样透传给 `deploy.ps1`：
+
+```powershell
+.\bootstrap.ps1 -DbUrl 'mysql+pymysql://vocab:你的密码@127.0.0.1:3306/vocab_hub?charset=utf8mb4' -Port 8080
+```
+
+Linux（仓库根目录）：
+
+```bash
+# 已有仓库
+bash bootstrap.sh
+
+# 全新机器
+git clone https://github.com/TSF2000/vocab-hub.git vocab-hub && cd vocab-hub && bash bootstrap.sh
+```
+
+参数和环境变量同样透传：
+
+```bash
+VOCAB_DB_URL='mysql+pymysql://vocab:你的密码@127.0.0.1:3306/vocab_hub?charset=utf8mb4' bash bootstrap.sh
+```
+
+离线或需要保留本地未提交改动时可跳过拉取：Windows 用 `-NoPull`，Linux 用 `--no-pull`。macOS 目前会明确提示暂不支持（部署脚本依赖 apt 与 systemd）。
+
+### 7.2 部署脚本
+
+`deploy.ps1` / `deploy.sh` 由入口脚本调用，也可单独执行。重复执行即完成更新（拉取代码 → 安装依赖 → 预检/创建数据库 → 构建前端 → 构建词典 → 迁移数据 → 初始化表结构 → 校验音频缓存 → 重启服务）。`backend/data/`、`backend/audio/` 不在 git 中，更新不会覆盖数据库、资料和音频缓存。
 
 `backend/scripts/prepare_db.py` 会在迁移前检查 MySQL：自动创建 `vocab_hub` 库（`utf8mb4`），并对“服务未启动、账号密码错误、无建库/建表权限、缺少 PyMySQL/cryptography”等情况输出具体修复建议，不再打印原始异常堆栈。配置了 `VOCAB_DB_URL` 但连接失败时部署会中止，不会静默切换到 SQLite 造成两套数据。
 
@@ -365,14 +405,17 @@ FastAPI 会：
 
 音频缓存校验由 `backend/scripts/check_audio.py` 完成：按词库重新计算应有的单词发音、中文释义和英文例句音频，文件缺失、过小或 MP3 头损坏时删除并用 edge-tts 重新生成。校验只读本地文件，速度很快；只有需要补齐时才联网生成。首次部署若例句音频尚未生成，默认并发 8 大约需要 5–6 分钟（约 900 条），之后每次部署通常只需几秒。
 
-### Linux（systemd）
+### 7.3 Linux（systemd）
 
 ```bash
-# 方式一：在服务器任意目录一键拉取并部署（代码推送到 GitHub 后可用）
-curl -fsSL https://raw.githubusercontent.com/TSF2000/vocab-hub/master/deploy.sh | sudo bash
+# 方式一（推荐）：全新服务器，一条命令克隆、拉取并部署
+git clone https://github.com/TSF2000/vocab-hub.git /opt/vocab-hub && sudo bash /opt/vocab-hub/bootstrap.sh
 
-# 方式二：已克隆仓库，在仓库根目录执行
-sudo bash deploy.sh
+# 方式二：已克隆仓库，在仓库根目录执行（一次即可，自动使用拉取后的最新 deploy.sh）
+sudo bash bootstrap.sh
+
+# 方式三：不保留仓库，直接执行远端最新的 deploy.sh
+curl -fsSL https://raw.githubusercontent.com/TSF2000/vocab-hub/master/deploy.sh | sudo bash
 ```
 
 脚本会自动安装 git、Python 3、Node.js 20（系统版本低于 18 时），克隆到 `/opt/vocab-hub`，创建虚拟环境，构建前端并同步到 `backend/dist`，写入 `/etc/systemd/system/vocab-hub.service` 并启动。
@@ -400,13 +443,13 @@ journalctl -u vocab-hub -f
 
 数据库、本地模型等配置写在 `/etc/default/vocab-hub`（首次部署自动生成），修改后执行 `systemctl restart vocab-hub`。外部访问需要放行对应端口，例如 `ufw allow 8000/tcp` 或在云服务器安全组中放行。
 
-### Windows（计划任务）
+### 7.4 Windows（计划任务）
 
 以管理员身份打开 PowerShell，在仓库根目录执行：
 
 ```powershell
 Set-ExecutionPolicy -Scope Process Bypass -Force
-.\deploy.ps1
+.\bootstrap.ps1
 ```
 
 脚本会安装依赖（缺失时尝试 winget 安装）、构建前端、同步 `backend/dist`，并注册名为 `vocab-hub` 的开机自启计划任务，立即启动服务。
@@ -415,8 +458,10 @@ Set-ExecutionPolicy -Scope Process Bypass -Force
 
 ```powershell
 # 使用 MySQL 的示例（密码含特殊字符时建议用单引号）
-.\deploy.ps1 -DbUrl 'mysql+pymysql://vocab:你的密码@127.0.0.1:3306/vocab_hub?charset=utf8mb4'
+.\bootstrap.ps1 -DbUrl 'mysql+pymysql://vocab:你的密码@127.0.0.1:3306/vocab_hub?charset=utf8mb4'
 ```
+
+入口脚本的参数会原样传给 `deploy.ps1`；也可以跳过入口直接执行 `.\deploy.ps1`。
 
 日常管理：
 
