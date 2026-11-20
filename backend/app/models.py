@@ -362,3 +362,19 @@ class LessonChange(Base):
     reason = Column(String(255), default="")
     created_at = Column(DateTime, default=now)
 
+
+class AppSetting(Base):
+    """Key-value application settings edited by administrators.
+
+    Environment variables provide the defaults; rows here are the override
+    layer. Deleting the rows restores the default behaviour.
+    """
+
+    __tablename__ = "app_settings"
+    __table_args__ = _MYSQL
+
+    setting_key = Column(String(64), primary_key=True)
+    setting_value = Column(Text, default="")
+    updated_by = Column(Integer, nullable=False, default=0)
+    updated_at = Column(String(32), default="")
+

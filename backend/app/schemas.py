@@ -359,6 +359,17 @@ class UserOut(BaseModel):
         from_attributes = True
 
 
+class LocalLlmSettingsIn(BaseModel):
+    base_url: str = ""
+    model: str = ""
+
+
+class LocalLlmTestIn(BaseModel):
+    base_url: str = ""
+    model: str = ""
+    deep: bool = False
+
+
 class AdminUserCreate(BaseModel):
     username: str
     role: str = "student"

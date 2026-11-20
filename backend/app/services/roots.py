@@ -8,7 +8,7 @@ shape is shared by the preview API, batch filling and the stored
 import re
 
 from .. import config
-from . import root_dict
+from . import llm_settings, root_dict
 from .dictionary import _extract_json, _http_json, _lmstudio_model_name
 
 TYPE_LABELS = {"prefix": "前缀", "root": "词根", "suffix": "后缀"}
@@ -234,7 +234,8 @@ def _normalize(data: dict, word: str, source: str) -> dict:
 
 
 def fetch_roots_local(word: str, timeout: int | None = None) -> dict:
-    model = _lmstudio_model_name()
+    base = llm_settings.base_url()
+    model = _lmstudio_model_name(base)
     if not model:
         return _empty()
 
@@ -268,7 +269,7 @@ def fetch_roots_local(word: str, timeout: int | None = None) -> dict:
     }
     try:
         data = _http_json(
-            f"{config.LOCAL_LLM_BASE_URL}/chat/completions",
+            f"{base}/chat/completions",
             payload,
             timeout=timeout or config.LOCAL_LLM_TIMEOUT,
         )

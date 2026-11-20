@@ -144,6 +144,19 @@ export const fillExamples = (data) =>
 export const getLocalModelStatus = () =>
   api.get('/words/local-model', { timeout: 5000 })
 
+// Local model endpoint settings (admin only)
+export const getLocalLlmSettings = () =>
+  api.get('/admin/settings/local-llm', { timeout: 8000 })
+
+export const saveLocalLlmSettings = (data) =>
+  api.put('/admin/settings/local-llm', data, { timeout: 15000 })
+
+export const testLocalLlm = (data) =>
+  api.post('/admin/settings/local-llm/test', data, { timeout: 45000 })
+
+export const resetLocalLlmSettings = () =>
+  api.post('/admin/settings/local-llm/reset', null, { timeout: 45000 })
+
 export const parseRoots = (data) =>
   api.post('/words/roots/parse', data, { timeout: 200000 })
 

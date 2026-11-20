@@ -227,7 +227,9 @@ const labels = {
   'session.delete': '删除练习记录',
   'word.delete': '删除单词',
   'word.batch_delete': '批量删除单词',
-  'audit.export': '导出审计日志'
+  'audit.export': '导出审计日志',
+  'settings.local_llm.update': '修改本地模型配置',
+  'settings.local_llm.reset': '恢复默认模型配置'
 }
 const actionLabel = (action) => labels[action] || action || '—'
 const targetLabel = (row) => {

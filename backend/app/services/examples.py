@@ -13,6 +13,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from .. import config
+from . import llm_settings
 
 YOUDao_URL = "https://dict.youdao.com/jsonapi"
 DICT_URL = "https://api.dictionaryapi.dev/api/v2/entries/en/{word}"
@@ -22,7 +23,7 @@ MAX_WORKERS = 4
 MIN_WORDS = 5
 TAG_RE = re.compile(r"<[^>]+>")
 
-_MODEL_CACHE: str = ""
+_MODEL_CACHE: dict[str, str] = {}
 
 
 def _request_json(url: str):
@@ -152,10 +153,10 @@ def _http_json(url: str, payload=None, timeout: int = 10):
         return json.loads(resp.read().decode("utf-8", "ignore"))
 
 
-def _lmstudio_models() -> list[str]:
-    global _MODEL_CACHE
+def _lmstudio_models(base: str | None = None) -> list[str]:
+    base = base or llm_settings.base_url()
     try:
-        data = _http_json(f"{config.LOCAL_LLM_BASE_URL}/models", timeout=3)
+        data = _http_json(f"{base}/models", timeout=3)
     except Exception:  # noqa: BLE001 - server not running / bad response
         return []
     models = data.get("data") if isinstance(data, dict) else None
@@ -167,26 +168,31 @@ def _lmstudio_models() -> list[str]:
         and "embed" not in m["id"].lower()
     ]
     if ids:
-        _MODEL_CACHE = ids[0]
+        _MODEL_CACHE[base] = ids[0]
     return ids
 
 
-def _lmstudio_model_name() -> str:
-    if config.LOCAL_LLM_MODEL:
-        return config.LOCAL_LLM_MODEL
-    if _MODEL_CACHE:
-        return _MODEL_CACHE
-    ids = _lmstudio_models()
+def _lmstudio_model_name(base: str | None = None) -> str:
+    base = base or llm_settings.base_url()
+    configured = llm_settings.model()
+    if configured:
+        return configured
+    if _MODEL_CACHE.get(base):
+        return _MODEL_CACHE[base]
+    ids = _lmstudio_models(base)
     return ids[0] if ids else ""
 
 
 def local_model_status() -> dict:
-    base = config.LOCAL_LLM_BASE_URL
-    ids = _lmstudio_models()
+    snap = llm_settings.snapshot()
+    base = snap["base_url"]
+    ids = _lmstudio_models(base)
     return {
         "available": bool(ids),
-        "model": config.LOCAL_LLM_MODEL or (ids[0] if ids else ""),
+        "model": snap["model"] or (ids[0] if ids else ""),
         "base_url": base,
+        "source": snap["source"],
+        "updated_at": snap["updated_at"],
     }
 
 
@@ -206,7 +212,8 @@ def _extract_json(text: str) -> dict:
 
 
 def _lmstudio_pair(word: str, attempt: int = 0) -> dict:
-    model = _lmstudio_model_name()
+    base = llm_settings.base_url()
+    model = _lmstudio_model_name(base)
     if not model:
         return {}
     strict = (
@@ -237,7 +244,7 @@ def _lmstudio_pair(word: str, attempt: int = 0) -> dict:
     }
     try:
         data = _http_json(
-            f"{config.LOCAL_LLM_BASE_URL}/chat/completions",
+            f"{base}/chat/completions",
             payload,
             timeout=config.LOCAL_LLM_TIMEOUT,
         )

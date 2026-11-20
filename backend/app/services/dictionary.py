@@ -13,6 +13,7 @@ import urllib.parse
 import urllib.request
 
 from .. import config
+from . import llm_settings
 
 YOUDao_URL = "https://dict.youdao.com/jsonapi"
 TIMEOUT = 10
@@ -132,9 +133,10 @@ def _http_json(url: str, payload=None, timeout: int = 10):
         return json.loads(resp.read().decode("utf-8", "ignore"))
 
 
-def _lmstudio_models() -> list[str]:
+def _lmstudio_models(base: str | None = None) -> list[str]:
+    base = base or llm_settings.base_url()
     try:
-        data = _http_json(f"{config.LOCAL_LLM_BASE_URL}/models", timeout=3)
+        data = _http_json(f"{base}/models", timeout=3)
     except Exception:  # noqa: BLE001 - server not running
         return []
     models = data.get("data") if isinstance(data, dict) else None
@@ -147,18 +149,19 @@ def _lmstudio_models() -> list[str]:
     ]
 
 
-_MODEL_CACHE: str = ""
+_MODEL_CACHE: dict[str, str] = {}
 
 
-def _lmstudio_model_name() -> str:
-    global _MODEL_CACHE
-    if config.LOCAL_LLM_MODEL:
-        return config.LOCAL_LLM_MODEL
-    if _MODEL_CACHE:
-        return _MODEL_CACHE
-    ids = _lmstudio_models()
+def _lmstudio_model_name(base: str | None = None) -> str:
+    base = base or llm_settings.base_url()
+    configured = llm_settings.model()
+    if configured:
+        return configured
+    if _MODEL_CACHE.get(base):
+        return _MODEL_CACHE[base]
+    ids = _lmstudio_models(base)
     if ids:
-        _MODEL_CACHE = ids[0]
+        _MODEL_CACHE[base] = ids[0]
     return ids[0] if ids else ""
 
 
@@ -182,7 +185,8 @@ def fetch_roots_kin_local(word: str) -> dict:
 
     Returns {"roots": "", "kin": ""} on any failure.
     """
-    model = _lmstudio_model_name()
+    base = llm_settings.base_url()
+    model = _lmstudio_model_name(base)
     if not model:
         return {"roots": "", "kin": ""}
     prompt = (
@@ -208,7 +212,7 @@ def fetch_roots_kin_local(word: str) -> dict:
     }
     try:
         data = _http_json(
-            f"{config.LOCAL_LLM_BASE_URL}/chat/completions",
+            f"{base}/chat/completions",
             payload,
             timeout=config.LOCAL_LLM_TIMEOUT,
         )

@@ -39,10 +39,18 @@ TTS_VOICE_ZH = "zh-CN-XiaoxiaoNeural"
 TTS_CONCURRENCY = 4
 
 # Local LLM (LM Studio OpenAI-compatible server)
-LOCAL_LLM_BASE_URL = os.environ.get(
-    "VOCAB_LOCAL_LLM_BASE_URL", "http://127.0.0.1:1234/v1"
-).rstrip("/")
+# 环境变量提供默认值；管理员在数据库中的配置是覆盖层（见 services/llm_settings.py）。
+BUILTIN_LLM_BASE_URL = "http://127.0.0.1:1234/v1"
+LOCAL_LLM_BASE_URL_ENV = os.environ.get("VOCAB_LOCAL_LLM_BASE_URL", "").rstrip("/")
+LOCAL_LLM_BASE_URL = LOCAL_LLM_BASE_URL_ENV or BUILTIN_LLM_BASE_URL
 LOCAL_LLM_MODEL = os.environ.get("VOCAB_LOCAL_LLM_MODEL", "")
+# 置 1 时环境变量优先于数据库配置，界面只读（多实例各连不同模型机的部署）
+LOCAL_LLM_LOCK = os.environ.get("VOCAB_LOCAL_LLM_LOCK", "").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+    "on",
+)
 LOCAL_LLM_TIMEOUT = int(os.environ.get("VOCAB_LOCAL_LLM_TIMEOUT", "180"))
 LOCAL_LLM_MAX_WORKERS = 2
 

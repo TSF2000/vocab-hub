@@ -15,7 +15,8 @@ const routes = [
   { path: '/teacher/schedule', name: 'teacher-schedule', component: () => import('../views/Schedule.vue'), meta: { requiresAuth: true, requiresStaff: true } },
   { path: '/teacher/audit', name: 'teacher-audit', component: () => import('../views/Audit.vue'), meta: { requiresAuth: true, requiresStaff: true } },
   { path: '/schedule', name: 'my-schedule', component: () => import('../views/StudentSchedule.vue'), meta: { requiresAuth: true, requiresStudent: true } },
-  { path: '/admin', name: 'admin', component: () => import('../views/Admin.vue'), meta: { requiresAuth: true, requiresAdmin: true } }
+  { path: '/admin', name: 'admin', component: () => import('../views/Admin.vue'), meta: { requiresAuth: true, requiresAdmin: true } },
+  { path: '/admin/settings', name: 'admin-settings', component: () => import('../views/Settings.vue'), meta: { requiresAuth: true, requiresAdmin: true } }
 ]
 
 const router = createRouter({
