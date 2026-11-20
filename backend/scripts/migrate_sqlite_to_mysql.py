@@ -30,15 +30,9 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from app import config
-from app.database import Base
-from app.models import (
-    AuthToken,
-    PracticeQuestion,
-    PracticeSession,
-    User,
-    Word,
-    WordMark,
-)
+
+# app.database 在导入时就会建立引擎；目标库不存在时导入即失败。
+# 因此模型与 Base 延迟到 ensure_database() 之后再导入（见 main / 各 upsert 函数）。
 
 BATCH_SIZE = 200
 
@@ -114,6 +108,8 @@ def upsert(session, model, rows: list[dict], key_cols: list[str]) -> tuple[int, 
 
 def upsert_users(session, rows: list[dict]) -> tuple[int, int, dict[int, int]]:
     """按 username 幂等写入，返回 SQLite 用户 id -> MySQL 用户 id 的映射。"""
+    from app.models import User
+
     inserted = updated = 0
     id_map: dict[int, int] = {}
     for data in rows:
@@ -136,6 +132,8 @@ def upsert_users(session, rows: list[dict]) -> tuple[int, int, dict[int, int]]:
 
 def upsert_tokens(session, rows: list[dict], user_map: dict[int, int]) -> tuple[int, int]:
     """按 token_hash 幂等写入；id 交给目标库自增，避免与已有令牌主键冲突。"""
+    from app.models import AuthToken
+
     inserted = updated = 0
     for row in rows:
         data = dict(row)
@@ -175,6 +173,16 @@ def main() -> None:
     session = None
     try:
         ensure_database(args.mysql_url)
+
+        from app.database import Base
+        from app.models import (
+            AuthToken,
+            PracticeQuestion,
+            PracticeSession,
+            User,
+            Word,
+            WordMark,
+        )
 
         engine = create_engine(args.mysql_url, pool_pre_ping=True)
         Base.metadata.create_all(bind=engine)
