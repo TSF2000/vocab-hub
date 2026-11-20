@@ -15,7 +15,11 @@ frontend/dist/
 backend/dist/
 
 # Runtime data
-backend/data/
+# 只放开资料 PDF；数据库、导入临时文件、音频缓存仍不入库
+backend/data/*
+!backend/data/files/
+backend/data/files/*
+!backend/data/files/*.pdf
 backend/audio/
 
 # IDE and local test artifacts
