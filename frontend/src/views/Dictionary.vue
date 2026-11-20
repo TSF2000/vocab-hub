@@ -17,10 +17,12 @@
           autocomplete="off"
           spellcheck="false"
           @input="onInput"
+          @focus="onFocus"
+          @click="onFocus"
           @keydown.down.prevent="moveSuggestion(1)"
           @keydown.up.prevent="moveSuggestion(-1)"
           @keydown.enter.prevent="onEnter"
-          @keydown.esc="showSuggest = false"
+          @keydown.esc="closeSuggestions"
         />
         <button v-if="keyword" class="search-clear" title="清空" @click="reset">✕</button>
       </div>
@@ -228,6 +230,7 @@ const searchArea = ref(null)
 
 let audioEl = null
 let suggestTimer = null
+let suggestSeq = 0
 let seq = 0
 
 const statsLabel = computed(() =>
@@ -275,29 +278,67 @@ const clearHistory = () => {
   }
 }
 
-const loadSuggestions = async (raw) => {
+// 关闭联想框，并让尚未返回的旧请求失效，避免提交/按 Esc 后又被异步结果重新打开
+const closeSuggestions = () => {
+  showSuggest.value = false
+  activeIndex.value = -1
+  clearTimeout(suggestTimer)
+  suggestTimer = null
+  suggestSeq += 1
+}
+
+const canSuggest = (value) => Boolean(value) && !CJK_RE.test(value) && /^[A-Za-z]/.test(value)
+
+const loadSuggestions = async (raw, token) => {
   const value = (raw || '').trim()
-  if (!value || CJK_RE.test(value) || !/^[A-Za-z]/.test(value)) {
-    suggestions.value = []
-    showSuggest.value = false
+  if (!canSuggest(value)) {
+    if (token === suggestSeq) {
+      suggestions.value = []
+      showSuggest.value = false
+    }
     return
   }
   try {
     const { data } = await suggestDict({ q: value, limit: 8 })
+    if (token !== suggestSeq) return
     // 保留完全匹配项：它由后端保证排第一，前端不能再过滤掉
     suggestions.value = data.slice(0, 8)
-    activeIndex.value = suggestions.value.length ? 0 : -1
-    showSuggest.value = true
+    // 不默认高亮第一项：直接回车应提交输入内容，只有方向键/悬停才选中联想项
+    activeIndex.value = -1
+    showSuggest.value = suggestions.value.length > 0
   } catch {
-    suggestions.value = []
+    if (token === suggestSeq) {
+      suggestions.value = []
+      showSuggest.value = false
+    }
   }
 }
 
 const onInput = () => {
-  showSuggest.value = true
-  activeIndex.value = -1
   clearTimeout(suggestTimer)
-  suggestTimer = setTimeout(() => loadSuggestions(keyword.value), 160)
+  const token = ++suggestSeq
+  suggestions.value = []
+  activeIndex.value = -1
+  showSuggest.value = false
+  if (!keyword.value.trim()) return
+  suggestTimer = setTimeout(() => loadSuggestions(keyword.value, token), 160)
+}
+
+// 聚焦或再次点击输入框时，重新展示当前输入对应的联想；已有缓存先显示，再静默刷新
+const onFocus = () => {
+  const value = keyword.value.trim()
+  if (!canSuggest(value)) {
+    closeSuggestions()
+    suggestions.value = []
+    return
+  }
+  clearTimeout(suggestTimer)
+  if (suggestions.value.length) {
+    showSuggest.value = true
+    activeIndex.value = -1
+  }
+  const token = ++suggestSeq
+  suggestTimer = setTimeout(() => loadSuggestions(value, token), 80)
 }
 
 const moveSuggestion = (step) => {
@@ -312,6 +353,8 @@ const onEnter = () => {
     choose(suggestions.value[activeIndex.value].word)
     return
   }
+  // 未用方向键选中时，回车直接提交输入内容，并立即收起联想
+  closeSuggestions()
   runSearch(keyword.value)
 }
 
@@ -326,7 +369,7 @@ const reset = () => {
   listQuery.value = ''
   related.value = []
   suggestions.value = []
-  showSuggest.value = false
+  closeSuggestions()
   if (route.query.q) router.replace({ name: 'dict' })
 }
 
@@ -339,7 +382,7 @@ const runSearch = async (raw, { push = true, keepList = false } = {}) => {
   const current = ++seq
   keyword.value = value
   query.value = value
-  showSuggest.value = false
+  closeSuggestions()
   loading.value = true
   searched.value = false
   entry.value = null
@@ -477,7 +520,7 @@ const onGlobalKey = (event) => {
 
 const onDocClick = (event) => {
   if (searchArea.value && !searchArea.value.contains(event.target)) {
-    showSuggest.value = false
+    closeSuggestions()
   }
 }
 
@@ -507,6 +550,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalKey)
   document.removeEventListener('click', onDocClick)
   clearTimeout(suggestTimer)
+  suggestSeq += 1
   if (audioEl) audioEl.pause()
 })
 </script>
