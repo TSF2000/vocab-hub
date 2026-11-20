@@ -286,23 +286,114 @@
                 <span v-else class="imp-static">{{ e.cn || '—' }}</span>
               </span>
               <span class="imp-status">
-                <em v-if="(e.merged_count || 1) > 1" class="tag merge">合并 {{ e.merged_count }} 条</em>
+                <em v-if="sourceCount(e) > 1" class="tag merge">{{ sourceCount(e) }} 来源</em>
                 <em v-if="e.status === 'ok'" class="tag ok">正常</em>
                 <em v-else-if="e.status === 'warn'" class="tag warn">提示</em>
                 <em v-else-if="e.status === 'duplicate'" class="tag dup">重复</em>
                 <em v-else class="tag err">错误</em>
-                <label v-if="e.status === 'duplicate'" class="ov">
-                  <input v-model="e.overwrite" type="checkbox" /> 覆盖释义
-                </label>
+                <span v-if="e.status === 'duplicate'" class="seg">
+                  <button
+                    type="button"
+                    :class="{ on: e.action === 'merge' }"
+                    @click="setAction(e, 'merge')"
+                  >合并</button>
+                  <button
+                    type="button"
+                    :class="{ on: e.action === 'replace' }"
+                    @click="setAction(e, 'replace')"
+                  >覆盖</button>
+                  <button
+                    type="button"
+                    :class="{ on: e.action === 'skip' }"
+                    @click="setAction(e, 'skip')"
+                  >跳过</button>
+                </span>
+                <button
+                  v-if="canCompare(e)"
+                  type="button"
+                  class="lnk"
+                  @click="e.expanded = !e.expanded"
+                >{{ e.expanded ? '收起' : '对照' }}</button>
                 <span v-if="e.issues.length" class="imp-msg">{{ issueText(e) }}</span>
               </span>
             </div>
-            <div
-              v-if="(e.merged_count || 1) > 1 || (e.merge_notes && e.merge_notes.length)"
-              class="imp-detail"
-            >
-              <span v-if="(e.merged_count || 1) > 1">已合并 {{ e.merged_count }} 条：{{ sourceText(e) }}</span>
-              <span v-for="(n, ni) in (e.merge_notes || [])" :key="ni">· {{ n }}</span>
+            <div v-if="canCompare(e) && e.expanded" class="imp-compare" :class="{ two: !e.existing }">
+              <div class="cmp-col">
+                <div class="cmp-head">
+                  <span>① 词库已有</span>
+                  <span class="cmp-sub" v-if="e.existing">List {{ e.existing.list_no }} #{{ e.existing.seq }}</span>
+                  <span class="cmp-sub" v-else>未收录</span>
+                </div>
+                <div v-if="e.existing" class="cmp-body">
+                  <div v-for="(s, si) in (e.existing.senses || [])" :key="si" class="cmp-line">
+                    <em v-if="s.pos" class="pos">{{ s.pos }}</em>{{ (s.cn || []).join(' / ') }}
+                  </div>
+                  <div v-if="e.existing.ipa" class="cmp-meta">音标 {{ e.existing.ipa }}</div>
+                  <div class="cmp-meta">来源 {{ e.existing.source || '—' }}</div>
+                  <div class="cmp-meta">库内释义仅对照，合并不会删除；整条替换请用「覆盖」</div>
+                </div>
+                <div v-else class="cmp-body cmp-meta">
+                  {{ e.status === 'duplicate'
+                    ? `库内已存在（List ${e.existing_list_no || '?'}），当前服务未返回原释义`
+                    : '词库中没有该词' }}
+                </div>
+              </div>
+              <div class="cmp-col">
+                <div class="cmp-head">
+                  <span>② 本次 PDF</span>
+                  <span class="cmp-sub">{{ pdfSources(e).length }} 条来源</span>
+                </div>
+                <div
+                  v-for="c in pdfSources(e)"
+                  :key="c.id"
+                  class="cmp-src"
+                  :class="{ off: !sourceUsed(e, c.id) }"
+                >
+                  <label class="cmp-src-head">
+                    <input
+                      type="checkbox"
+                      :checked="sourceUsed(e, c.id)"
+                      @change="toggleSource(e, c.id)"
+                    />
+                    {{ c.source }} #{{ c.seq }}
+                  </label>
+                  <div v-for="(s, si) in (c.senses || [])" :key="si" class="cmp-line">
+                    <em v-if="s.pos" class="pos">{{ s.pos }}</em>{{ (s.cn || []).join(' / ') }}
+                  </div>
+                  <div v-if="e.dict_filled && e.dict_filled.includes('ipa') && !c.ipa" class="cmp-meta">音标词典补</div>
+                </div>
+              </div>
+              <div class="cmp-col">
+                <div class="cmp-head">
+                  <span>③ 合并结果</span>
+                  <span class="cmp-sub">可编辑</span>
+                </div>
+                <div v-for="(b, bi) in previewSenses(e)" :key="bi" class="cmp-bucket">
+                  <em class="pos">{{ b.pos || '其他' }}</em>
+                  <span
+                    v-for="(a, ai) in b.atoms"
+                    :key="ai"
+                    class="chip"
+                    :class="{ off: atomRemoved(e, a) }"
+                    :title="atomTitle(e, a)"
+                  >
+                    {{ a.cn }}
+                    <button v-if="!atomRemoved(e, a)" type="button" class="chip-x" @click="removeAtom(e, a)">×</button>
+                    <button v-else type="button" class="chip-x" @click="restoreAtom(e, a)">+</button>
+                  </span>
+                </div>
+                <input
+                  v-model="e.cn"
+                  class="inp sm cmp-cn"
+                  :disabled="e.action === 'replace'"
+                  @input="e.cnTouched = true"
+                />
+                <div class="cmp-meta">
+                  <button type="button" class="lnk" @click="autoMerge(e)">恢复自动合并</button>
+                  <span v-if="e.cnTouched">已手工调整，不再跟随来源勾选</span>
+                </div>
+                <div v-for="(n, ni) in (e.merge_notes || [])" :key="ni" class="cmp-meta">· {{ n }}</div>
+              </div>
             </div>
           </template>
         </div>
@@ -1360,18 +1451,105 @@ const parsing = ref(false)
 const importing = ref(false)
 const preview = ref(null)
 
-const importable = computed(() =>
+const importRows = computed(() =>
   preview.value ? preview.value.entries.filter(e => e.status !== 'error') : []
 )
-const importCount = computed(() => importable.value.length)
+const importCount = computed(() => importRows.value.filter(e => e.action !== 'skip').length)
 const skipCount = computed(() =>
   preview.value ? preview.value.entries.length - importCount.value : 0
 )
 const mergedCount = computed(() => preview.value?.summary?.merged_entries || 0)
 
 const issueText = (entry) => entry.issues.map(i => i.msg).join('；')
-const sourceText = (entry) =>
-  (entry.sources || []).map(s => `${s.file} #${s.seq}`).join(' · ')
+
+const sourceCount = (entry) => (entry.contributions || []).length
+const pdfSources = (entry) => (entry.contributions || []).filter(c => c.origin === 'pdf')
+const sourceUsed = (entry, id) => !(entry.excluded || []).includes(id)
+const canCompare = (entry) =>
+  entry.status === 'duplicate' ||
+  (entry.merged_count || 1) > 1 ||
+  (entry.contributions || []).length > 1
+const atomKey = (cn) => (cn || '').replace(/\s+/g, '')
+
+const normalizeSenses = (entry) => {
+  const ids = (entry.contributions || []).map(c => c.id)
+  return (entry.senses || []).map(b => ({
+    pos: b.pos,
+    atoms: (b.atoms && b.atoms.length)
+      ? b.atoms
+      : (b.cn || []).map(cn => ({ cn, from: ids }))
+  }))
+}
+
+const previewSenses = (entry) => {
+  const ids = new Set(
+    (entry.contributions || []).filter(c => sourceUsed(entry, c.id)).map(c => c.id)
+  )
+  const out = []
+  for (const bucket of normalizeSenses(entry)) {
+    const atoms = bucket.atoms.filter(a =>
+      !a.from || !a.from.length || a.from.some(id => ids.has(id))
+    )
+    if (atoms.length) out.push({ pos: bucket.pos, atoms })
+  }
+  return out
+}
+
+const atomRemoved = (entry, atom) =>
+  (entry.removed || []).some(cn => atomKey(cn) === atomKey(atom.cn))
+
+const mergedBuckets = (entry) =>
+  previewSenses(entry)
+    .map(b => ({ pos: b.pos, atoms: b.atoms.filter(a => !atomRemoved(entry, a)) }))
+    .filter(b => b.atoms.length)
+
+const renderSenses = (buckets) =>
+  buckets.map(b => b.atoms.map(a => a.cn).join('，')).join('；')
+
+const refreshCn = (entry) => {
+  if (!entry.cnTouched) entry.cn = renderSenses(mergedBuckets(entry))
+}
+
+const toggleSource = (entry, id) => {
+  if (!entry.excluded) entry.excluded = []
+  const index = entry.excluded.indexOf(id)
+  if (index >= 0) entry.excluded.splice(index, 1)
+  else entry.excluded.push(id)
+  refreshCn(entry)
+}
+
+const removeAtom = (entry, atom) => {
+  if (!entry.removed) entry.removed = []
+  entry.removed.push(atom.cn)
+  refreshCn(entry)
+}
+
+const restoreAtom = (entry, atom) => {
+  entry.removed = (entry.removed || []).filter(cn => atomKey(cn) !== atomKey(atom.cn))
+  refreshCn(entry)
+}
+
+const autoMerge = (entry) => {
+  entry.removed = []
+  entry.excluded = []
+  entry.cnTouched = false
+  entry.cn = renderSenses(mergedBuckets(entry))
+}
+
+const atomTitle = (entry, atom) => {
+  const names = (atom.from || []).map((id) => {
+    const source = (entry.contributions || []).find(c => c.id === id)
+    return source ? `${source.origin === 'db' ? '库内' : source.source} #${source.seq}` : id
+  })
+  return names.length ? `来自 ${names.join(' / ')}` : '合并结果'
+}
+
+const setAction = (entry, action) => {
+  if (action === 'replace' && !window.confirm(`将用本次 PDF 释义完全替换库内「${entry.word}」的释义，确定？`)) {
+    return
+  }
+  entry.action = action
+}
 
 const openImport = () => {
   resetImport()
@@ -1415,8 +1593,27 @@ const parsePdfFile = async () => {
   try {
     const { data } = await previewPdf(selectedFile.value)
     data.entries.forEach((entry) => {
-      entry.overwrite = false
       entry.posText = (entry.pos || []).join(', ')
+      entry.existing = entry.existing || null
+      entry.excluded = []
+      entry.removed = []
+      entry.cnTouched = false
+      entry.action = entry.status === 'duplicate' ? 'merge' : 'insert'
+      if (!entry.contributions || !entry.contributions.length) {
+        entry.contributions = (entry.sources || []).map(s => ({
+          id: `pdf:${s.seq}`,
+          origin: 'pdf',
+          used: true,
+          source: s.file,
+          list_no: data.list_no,
+          seq: s.seq,
+          ipa: entry.ipa || '',
+          pos: entry.pos || [],
+          cn: entry.cn || '',
+          senses: entry.senses || []
+        }))
+      }
+      entry.expanded = entry.status === 'duplicate'
     })
     preview.value = data
     if (!data.entries.length) {
@@ -1431,14 +1628,18 @@ const parsePdfFile = async () => {
 
 const confirmImport = async () => {
   if (!preview.value || !importCount.value) return
-  const entries = importable.value.map(e => ({
+  const entries = importRows.value.map(e => ({
     seq: e.seq,
     word: (e.word || '').trim(),
     ipa: e.ipa || '',
     pos: (e.posText || '').split(/[,，、/]+/).map(s => s.trim()).filter(Boolean),
     cn: (e.cn || '').trim(),
-    senses: e.senses || [],
-    action: e.status === 'duplicate' ? (e.overwrite ? 'replace' : 'merge') : 'insert',
+    senses: e.cnTouched
+      ? []
+      : mergedBuckets(e).map(b => ({ pos: b.pos, cn: b.atoms.map(a => a.cn) })),
+    action: e.action === 'skip'
+      ? 'skip'
+      : (e.status === 'duplicate' ? e.action : 'insert'),
     existing_id: e.existing_id || null
   }))
   importing.value = true
@@ -2321,14 +2522,152 @@ onMounted(() => {
   border-color: rgba(59, 108, 176, 0.4);
 }
 
-.imp-detail {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  padding: 2px 12px 8px 64px;
-  font-size: 11.5px;
+.seg {
+  display: inline-flex;
+  border: 1px solid var(--soft);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.seg button {
+  border: 0;
+  background: transparent;
+  padding: 2px 7px;
+  font-size: 11px;
   color: var(--muted);
-  background: rgba(59, 108, 176, 0.05);
+  cursor: pointer;
+}
+
+.seg button + button {
+  border-left: 1px solid var(--soft);
+}
+
+.seg button.on {
+  background: #b45309;
+  color: #fff;
+}
+
+.lnk {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-size: 11px;
+  color: #b45309;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.imp-compare {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 10px;
+  padding: 8px 12px 10px 64px;
+  background: rgba(59, 108, 176, 0.04);
+  border-top: 1px dashed var(--soft);
+}
+
+.imp-compare.two {
+  grid-template-columns: 1fr 1fr;
+}
+
+.cmp-col {
+  min-width: 0;
+  padding: 8px;
+  background: #fff;
+  border: 1px solid var(--soft);
+  border-radius: 8px;
+}
+
+.cmp-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--zh);
+}
+
+.cmp-sub {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.cmp-body {
+  min-height: 20px;
+}
+
+.cmp-line {
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--zh);
+  word-break: break-word;
+}
+
+.cmp-line .pos {
+  margin-right: 4px;
+  color: #b45309;
+}
+
+.cmp-meta {
+  margin-top: 3px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.cmp-src {
+  margin-bottom: 6px;
+  padding: 6px;
+  border: 1px dashed var(--soft);
+  border-radius: 6px;
+}
+
+.cmp-src.off {
+  opacity: 0.45;
+}
+
+.cmp-src-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 4px;
+  font-size: 11.5px;
+  color: var(--zh);
+}
+
+.cmp-bucket {
+  margin-bottom: 6px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 2px 4px 2px 0;
+  padding: 0 4px;
+  border: 1px solid var(--soft);
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--zh);
+}
+
+.chip.off {
+  opacity: 0.45;
+  text-decoration: line-through;
+}
+
+.chip-x {
+  padding: 0 1px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.cmp-cn {
+  width: 100%;
+  margin-top: 4px;
 }
 
 .imp-msg {

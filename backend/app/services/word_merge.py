@@ -145,55 +145,76 @@ def _covers(longer: str, shorter: str) -> bool:
     return shorter_key in {_atom_key(a) for a in split_atoms(longer)}
 
 
-def _add_atom(atoms: list[str], atom: str, notes: list[str]) -> None:
+def _add_atom(
+    atoms: list[dict], atom: str, source_id: str | None, notes: list[str]
+) -> None:
     key = _atom_key(atom)
-    if any(_atom_key(a) == key for a in atoms):
-        return
     for existing in atoms:
-        if _covers(existing, atom):
+        if _atom_key(existing["cn"]) == key:
+            if source_id and source_id not in existing["from"]:
+                existing["from"].append(source_id)
+            return
+    for existing in atoms:
+        if _covers(existing["cn"], atom):
             notes.append(f"已省略被覆盖的短义项：{atom}")
             return
-    kept: list[str] = []
+    kept: list[dict] = []
     for existing in atoms:
-        if _covers(atom, existing):
-            notes.append(f"已省略被覆盖的短义项：{existing}")
+        if _covers(atom, existing["cn"]):
+            notes.append(f"已省略被覆盖的短义项：{existing['cn']}")
         else:
             kept.append(existing)
-    kept.append(atom)
+    kept.append({"cn": atom, "from": [source_id] if source_id else []})
     atoms[:] = kept
 
 
-def merge_sense_groups(groups: list[list[dict]]) -> tuple[list[dict], list[str]]:
-    """把多条来源的 senses 合并成按词性分桶的结果。"""
+def merge_sense_groups(
+    groups: list[list[dict]], source_ids: list[str] | None = None
+) -> tuple[list[dict], list[str]]:
+    """把多条来源的 senses 合并成按词性分桶的结果。
+
+    source_ids 与 groups 对齐时，每个义项会记录来源 id（用于对照展示）。
+    """
+    ids = source_ids or [None] * len(groups)
     buckets: list[dict] = []
     notes: list[str] = []
-    for senses in groups:
+    for index, senses in enumerate(groups):
+        source_id = ids[index] if index < len(ids) else None
         for sense in senses:
             pos = norm_pos(sense.get("pos"))
             bucket = next((b for b in buckets if b["pos"] == pos), None)
             if bucket is None:
-                bucket = {"pos": pos, "cn": []}
+                bucket = {"pos": pos, "atoms": []}
                 buckets.append(bucket)
             for atom in sense.get("cn") or []:
-                _add_atom(bucket["cn"], atom, notes)
+                _add_atom(bucket["atoms"], atom, source_id, notes)
 
-    buckets = [b for b in buckets if b["cn"]]
+    buckets = [b for b in buckets if b["atoms"]]
     trimmed = 0
     total = 0
     for bucket in buckets:
-        if len(bucket["cn"]) > MAX_SENSES_PER_POS:
-            trimmed += len(bucket["cn"]) - MAX_SENSES_PER_POS
-            bucket["cn"] = bucket["cn"][:MAX_SENSES_PER_POS]
-        total += len(bucket["cn"])
+        if len(bucket["atoms"]) > MAX_SENSES_PER_POS:
+            trimmed += len(bucket["atoms"]) - MAX_SENSES_PER_POS
+            bucket["atoms"] = bucket["atoms"][:MAX_SENSES_PER_POS]
+        total += len(bucket["atoms"])
     if total > MAX_SENSES_TOTAL:
         budget = MAX_SENSES_TOTAL
         for bucket in buckets:
-            keep = min(len(bucket["cn"]), budget)
-            trimmed += len(bucket["cn"]) - keep
-            bucket["cn"] = bucket["cn"][:keep]
+            keep = min(len(bucket["atoms"]), budget)
+            trimmed += len(bucket["atoms"]) - keep
+            bucket["atoms"] = bucket["atoms"][:keep]
             budget -= keep
     if trimmed:
         notes.append(f"义项过多，已截断 {trimmed} 条")
+
+    for bucket in buckets:
+        bucket["cn"] = [a["cn"] for a in bucket["atoms"]]
+        sources: list[str] = []
+        for atom in bucket["atoms"]:
+            for source_id in atom["from"]:
+                if source_id not in sources:
+                    sources.append(source_id)
+        bucket["sources"] = sources
     return buckets, notes
 
 
@@ -230,8 +251,14 @@ def _merged_pos(items: list[dict], senses: list[dict]) -> list[str]:
     return out
 
 
-def merge_entries(entries: list[dict], file_name: str = "") -> list[dict]:
-    """按 L1 强键把同批条目折叠成一条，保留首次出现的位置。"""
+def merge_entries(
+    entries: list[dict], file_name: str = "", list_no: int = 0
+) -> list[dict]:
+    """按 L1 强键把同批条目折叠成一条，保留首次出现的位置。
+
+    条目的 ``_existing``（若由预览路由提前注入）会作为第一条来源参与合并，
+    并输出 existing / contributions / atoms[].from 供三栏对照使用。
+    """
     slots: list[dict] = []
     groups: dict[str, dict] = {}
 
@@ -251,20 +278,90 @@ def merge_entries(entries: list[dict], file_name: str = "") -> list[dict]:
     for slot in slots:
         group = slot["merged"]
         if group is None:
-            result.append(slot["entry"])
+            entry = dict(slot["entry"])
+            entry.pop("_existing", None)
+            result.append(entry)
             continue
         items = group["items"]
-        senses, notes = merge_sense_groups([senses_of(it) for it in items])
+        db = next((it.get("_existing") for it in items if it.get("_existing")), None)
+
+        contributions: list[dict] = []
+        groups_senses: list[list[dict]] = []
+        source_ids: list[str] = []
+
+        if db:
+            source_id = f"db:{db['id']}"
+            db_senses = db.get("senses") or split_by_pos(
+                db.get("cn") or "", db.get("pos") or []
+            )
+            contributions.append({
+                "id": source_id,
+                "origin": "db",
+                "used": True,
+                "source": db.get("source") or "",
+                "list_no": db.get("list_no") or 0,
+                "seq": db.get("seq") or 0,
+                "ipa": db.get("ipa") or "",
+                "pos": list(db.get("pos") or []),
+                "cn": db.get("cn") or "",
+                "senses": db_senses,
+            })
+            groups_senses.append(db_senses)
+            source_ids.append(source_id)
+
+        used: set[str] = set()
+        for item in items:
+            source_id = f"pdf:{item.get('seq') or 0}"
+            if source_id in used:
+                source_id = f"{source_id}#{len(used)}"
+            used.add(source_id)
+            senses = senses_of(item)
+            contributions.append({
+                "id": source_id,
+                "origin": "pdf",
+                "used": True,
+                "source": file_name,
+                "list_no": list_no,
+                "seq": item.get("seq") or 0,
+                "ipa": (item.get("ipa") or "").strip(),
+                "pos": list(item.get("pos") or []),
+                "cn": item.get("cn") or "",
+                "senses": senses,
+            })
+            groups_senses.append(senses)
+            source_ids.append(source_id)
+
+        senses, notes = merge_sense_groups(groups_senses, source_ids)
+        pos_list = _merged_pos(items, senses)
+        if db:
+            for raw in db.get("pos") or []:
+                p = norm_pos(raw)
+                if p and p not in pos_list:
+                    pos_list.append(p)
         merged = {
             "seq": min((it.get("seq") or 0 for it in items), default=0) or 0,
-            "word": display_word(items),
+            "word": (db.get("word") if db else "") or display_word(items),
             "ipa": next(
-                ((it.get("ipa") or "").strip() for it in items if (it.get("ipa") or "").strip()),
-                "",
+                (c["ipa"] for c in contributions if (c.get("ipa") or "").strip()), ""
             ),
-            "pos": _merged_pos(items, senses),
+            "pos": pos_list,
             "cn": render_cn(senses),
             "senses": senses,
+            "existing": (
+                {
+                    "id": db["id"],
+                    "list_no": db.get("list_no"),
+                    "seq": db.get("seq"),
+                    "source": db.get("source") or "",
+                    "ipa": db.get("ipa") or "",
+                    "pos": list(db.get("pos") or []),
+                    "cn": db.get("cn") or "",
+                    "senses": db.get("senses") or [],
+                }
+                if db
+                else None
+            ),
+            "contributions": contributions,
             "norm_key": group["key"],
             "merged_count": len(items),
             "sources": [

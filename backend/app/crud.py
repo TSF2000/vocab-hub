@@ -782,7 +782,9 @@ def merge_import_word(
     added = _sense_count(merged) > _sense_count(current)
     if added:
         word.cn = render_cn(merged)
-        word.senses_data = json.dumps(merged, ensure_ascii=False)
+        word.senses_data = json.dumps(
+            [{"pos": b["pos"], "cn": b["cn"]} for b in merged], ensure_ascii=False
+        )
         poses = [norm_pos(p) for p in json.loads(word.pos or "[]")]
         poses = [p for p in poses if p]
         for sense in merged:

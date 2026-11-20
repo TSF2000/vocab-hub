@@ -115,8 +115,17 @@ async def preview_pdf(
             os.remove(tmp_path)
         raise HTTPException(status_code=500, detail=f"PDF 解析失败：{exc}") from exc
 
+    list_no = parsed.get("list_no")
+    if list_no is None:
+        list_no = crud.next_list_no(db)
+
     existing = crud.word_merge_index(db)
-    entries = merge_entries(parsed["entries"], name)
+    for item in parsed["entries"]:
+        key = norm_key(item.get("word", ""))
+        item["_existing"] = existing.get(key) if key else None
+    entries = merge_entries(parsed["entries"], name, list_no)
+    for entry in entries:
+        entry.pop("_existing", None)
     with dict_db.connection() as dict_conn:
         for entry in entries:
             _fill_from_dict(entry, dict_conn)
