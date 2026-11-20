@@ -19,6 +19,12 @@ from ..services import dict_local
 from ..services.audio import generate_missing_audio, generate_missing_example_audio
 from ..services.pdf_import import parse_pdf, validate_entry
 from ..services.phonetic import backfill_words_ipa
+from ..services.word_merge import (
+    loose_key_warnings,
+    merge_entries,
+    norm_key,
+    split_by_pos,
+)
 
 router = APIRouter(prefix="/api/import", tags=["import"])
 
@@ -60,6 +66,8 @@ def _fill_from_dict(entry: dict, conn) -> list[str]:
     if not (entry.get("cn") or "").strip() and info.get("cn"):
         entry["cn"] = info["cn"]
         filled.append("cn")
+    if filled and not entry.get("senses") and (entry.get("cn") or "").strip():
+        entry["senses"] = split_by_pos(entry["cn"], entry.get("pos") or [])
     if filled:
         entry["dict_filled"] = filled
     return filled
@@ -107,27 +115,25 @@ async def preview_pdf(
             os.remove(tmp_path)
         raise HTTPException(status_code=500, detail=f"PDF 解析失败：{exc}") from exc
 
-    existing = crud.word_index(db)
-    entries = parsed["entries"]
+    existing = crud.word_merge_index(db)
+    entries = merge_entries(parsed["entries"], name)
     with dict_db.connection() as dict_conn:
         for entry in entries:
             _fill_from_dict(entry, dict_conn)
     for entry in entries:
         validate_entry(entry, existing)
+        entry["suggested_action"] = "merge" if entry.get("existing_id") else "insert"
 
-    # duplicate words inside the same file are always errors
-    seen: dict[str, int] = {}
+    # 不同强键但弱键相同（空格/连字符写法差异）：只提示，不自动合并
+    warnings = loose_key_warnings(entries)
     for entry in entries:
-        key = (entry.get("word") or "").strip().lower()
-        if not key:
-            continue
-        if key in seen:
+        key = entry.get("norm_key") or norm_key(entry.get("word", ""))
+        forms = warnings.get(key)
+        if forms:
             entry["issues"].append({
-                "level": "error",
-                "msg": f"与本文件第 {seen[key]} 条单词重复",
+                "level": "warn",
+                "msg": "疑似同一词的不同写法：" + " / ".join(forms),
             })
-        else:
-            seen[key] = entry.get("seq") or 0
 
     for entry in entries:
         entry["status"] = _entry_status(entry)
@@ -137,11 +143,14 @@ async def preview_pdf(
         list_no = crud.next_list_no(db)
 
     summary = {
-        "total": len(entries),
+        "total": len(parsed["entries"]),
         "ok": sum(1 for e in entries if e["status"] == "ok"),
         "warn": sum(1 for e in entries if e["status"] == "warn"),
         "duplicate": sum(1 for e in entries if e["status"] == "duplicate"),
         "error": sum(1 for e in entries if e["status"] == "error"),
+        "importable": sum(1 for e in entries if e["status"] != "error"),
+        "merged_groups": sum(1 for e in entries if (e.get("merged_count") or 1) > 1),
+        "merged_entries": len(parsed["entries"]) - len(entries),
     }
 
     return {
@@ -167,11 +176,12 @@ def commit_pdf(
         raise HTTPException(status_code=400, detail="预览已过期，请重新上传文件")
 
     name = _safe_pdf_name(payload.file_name)
-    inserted = updated = skipped = 0
+    inserted = updated = merged = skipped = 0
     created_words: list[str] = []
     created_cns: list[str] = []
 
     with dict_db.connection() as dict_conn:
+        index = crud.word_merge_index(db)
         for entry in payload.entries:
             if entry.action == "skip":
                 skipped += 1
@@ -180,25 +190,63 @@ def commit_pdf(
             data["word"] = entry.word.strip()
             data["cn"] = entry.cn.strip()
             _fill_from_dict(data, dict_conn)
-            word = (data.get("word") or "").strip()
+            word_text = (data.get("word") or "").strip()
             cn = (data.get("cn") or "").strip()
-            if not word or not cn:
+            if not word_text or not cn:
                 skipped += 1
                 continue
+            data["word"] = word_text
             data["cn"] = cn
-            if entry.action == "overwrite" and entry.existing_id:
-                target = crud.get_word(db, entry.existing_id)
-                if target:
-                    crud.overwrite_import_word(db, target, data, name)
-                    updated += 1
-                    continue
-            if crud.get_word_by_word(db, word):
+
+            key = norm_key(word_text)
+            target = index.get(key)
+            if target is None and entry.existing_id:
+                # 词被并发改名时仍允许按 id 覆盖
+                found = crud.get_word(db, entry.existing_id)
+                if found and norm_key(found.word) == key:
+                    target = {
+                        "id": found.id,
+                        "list_no": found.list_no,
+                    }
+            if target is None:
+                created = crud.create_import_word(db, payload.list_no, data, name)
+                db.flush()
+                crud.record_word_source(
+                    db, created, name, payload.list_no, data.get("seq") or 0
+                )
+                index[key] = {
+                    "id": created.id,
+                    "list_no": created.list_no,
+                    "senses": created.senses,
+                }
+                created_words.append(word_text)
+                created_cns.append(cn)
+                inserted += 1
+                continue
+
+            existing_word = crud.get_word(db, target["id"])
+            if existing_word is None:
                 skipped += 1
                 continue
-            crud.create_import_word(db, payload.list_no, data, name)
-            created_words.append(word)
-            created_cns.append(cn)
-            inserted += 1
+            if entry.action == "replace":
+                crud.overwrite_import_word(db, existing_word, data, name)
+                crud.record_word_source(
+                    db, existing_word, name, payload.list_no, data.get("seq") or 0
+                )
+                index[key] = {
+                    "id": existing_word.id,
+                    "list_no": existing_word.list_no,
+                    "senses": existing_word.senses,
+                }
+                updated += 1
+                continue
+            crud.merge_import_word(db, existing_word, data, name, payload.list_no)
+            index[key] = {
+                "id": existing_word.id,
+                "list_no": existing_word.list_no,
+                "senses": existing_word.senses,
+            }
+            merged += 1
 
     db.commit()
 
@@ -224,6 +272,7 @@ def commit_pdf(
     return {
         "inserted": inserted,
         "updated": updated,
+        "merged": merged,
         "skipped": skipped,
         "list_no": payload.list_no,
         "file_name": name,

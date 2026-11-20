@@ -285,6 +285,19 @@ def _migrate_lessons(conn) -> None:
         _ensure_index(conn, "practice_sessions", "ix_practice_sessions_lesson_id", "lesson_id")
 
 
+def _migrate_word_merge(conn) -> None:
+    """Add the merge key, structured senses and per-source records (idempotent)."""
+    if "words" not in inspect(conn).get_table_names():
+        return
+    _add_column(conn, "words", "norm_key", "norm_key VARCHAR(255) DEFAULT ''")
+    if conn.dialect.name == "mysql":
+        # MySQL 8.0.13 之前不允许 TEXT 列设置默认值
+        _add_column(conn, "words", "senses_data", "senses_data TEXT NULL")
+    else:
+        _add_column(conn, "words", "senses_data", "senses_data TEXT DEFAULT '[]'")
+    _ensure_index(conn, "words", "ix_words_norm_key", "norm_key")
+
+
 def _backfill_word_lists() -> None:
     """Create one word list per (source, list_no), idempotently."""
     from .models import Word, WordList
@@ -324,6 +337,60 @@ def _backfill_word_lists() -> None:
                     stage="",
                     list_no=list_no,
                     source=source,
+                    created_at=now_str(),
+                )
+            )
+        db.commit()
+    finally:
+        db.close()
+
+
+def _backfill_word_merge() -> None:
+    """Fill norm_key / senses_data / word_sources for existing rows (idempotent)."""
+    import json
+
+    from .models import Word, WordSource
+    from .services.auth import now_str
+    from .services.word_merge import norm_key, split_by_pos
+
+    db = SessionLocal()
+    try:
+        rows = db.query(Word).filter(Word.deleted_at == "").order_by(Word.id).all()
+        for word in rows:
+            key = norm_key(word.word)
+            if (word.norm_key or "") != key:
+                word.norm_key = key
+            if word.senses_data is None or (word.senses_data or "").strip() == "":
+                try:
+                    pos_list = json.loads(word.pos or "[]")
+                    if not isinstance(pos_list, list):
+                        pos_list = []
+                except (json.JSONDecodeError, TypeError):
+                    pos_list = []
+                senses = split_by_pos(word.cn or "", pos_list)
+                if not senses and (word.cn or "").strip():
+                    senses = [{"pos": "", "cn": [word.cn.strip()]}]
+                word.senses_data = json.dumps(senses, ensure_ascii=False)
+
+        known = {
+            (row[0], row[1] or "", row[2] or 0)
+            for row in db.query(
+                WordSource.word_id, WordSource.source, WordSource.seq
+            ).all()
+        }
+        for word in rows:
+            source = (word.source or "").strip()
+            if not source:
+                continue
+            key = (word.id, source, word.seq or 0)
+            if key in known:
+                continue
+            db.add(
+                WordSource(
+                    word_id=word.id,
+                    source=source,
+                    list_no=word.list_no or 0,
+                    seq=word.seq or 0,
                     created_at=now_str(),
                 )
             )
@@ -429,6 +496,8 @@ def init_db():
         _migrate_word_marks_review(conn)
         _migrate_identity_and_sessions(conn)
         _migrate_lessons(conn)
+        _migrate_word_merge(conn)
     _ensure_admin_and_claim()
     _backfill_word_lists()
+    _backfill_word_merge()
     _backfill_student_profiles()

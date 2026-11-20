@@ -149,8 +149,15 @@
         <div class="ipa">{{ row.ipa }}</div>
 
         <div class="cn">
-          <span v-if="posText(row)" class="pos">{{ posText(row) }}</span>
-          <span>{{ row.cn }}</span>
+          <template v-if="row.senses && row.senses.length">
+            <span v-for="(s, si) in row.senses" :key="si" class="sense">
+              <em v-if="s.pos" class="pos">{{ s.pos }}</em>{{ (s.cn || []).join('，') }}<template v-if="si < row.senses.length - 1">；</template>
+            </span>
+          </template>
+          <template v-else>
+            <span v-if="posText(row)" class="pos">{{ posText(row) }}</span>
+            <span>{{ row.cn }}</span>
+          </template>
         </div>
 
         <div class="acts">

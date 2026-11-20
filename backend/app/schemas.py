@@ -128,6 +128,7 @@ class WordOut(WordBase):
     id: int
     seq: int = 0
     source: str = ""
+    senses: list[dict] = []
 
     class Config:
         from_attributes = True
@@ -253,13 +254,19 @@ class ImportEntry(BaseModel):
     ipa: str = ""
     pos: list[str] = []
     cn: str = ""
-    action: str = "insert"  # insert | overwrite | skip
+    senses: list[dict] = []
+    action: str = "insert"  # insert | merge | replace | skip
     existing_id: Optional[int] = None
 
     @field_validator("pos", mode="before")
     @classmethod
     def parse_pos(cls, v):
         return _parse_pos(v)
+
+    @field_validator("senses", mode="before")
+    @classmethod
+    def parse_senses(cls, v):
+        return v if isinstance(v, list) else []
 
 
 class ImportCommit(BaseModel):

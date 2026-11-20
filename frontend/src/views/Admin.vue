@@ -3,7 +3,10 @@
     <header class="brand">
       <div class="kicker">ADMIN · VOCABULARY</div>
       <h1>词库管理</h1>
-      <div class="muted">共 {{ total }} 个单词 · 增删改后立即生效</div>
+      <div class="muted">
+        共 {{ total }} 个单词 · 增删改后立即生效 ·
+        <router-link to="/admin/settings" class="settings-link">系统设置 →</router-link>
+      </div>
     </header>
 
     <section class="account-panel">
@@ -232,7 +235,8 @@
           </div>
           <div class="imp-stats">
             <span class="stat">共 <b>{{ preview.summary.total }}</b></span>
-            <span class="stat ok">可导入 <b>{{ preview.summary.ok + preview.summary.warn + preview.summary.duplicate }}</b></span>
+            <span class="stat ok">可导入 <b>{{ preview.summary.importable ?? (preview.summary.ok + preview.summary.warn + preview.summary.duplicate) }}</b></span>
+            <span v-if="preview.summary.merged_groups" class="stat merge">合并 <b>{{ preview.summary.merged_groups }}</b> 组</span>
             <span class="stat warn">提示 <b>{{ preview.summary.warn }}</b></span>
             <span class="stat dup">重复 <b>{{ preview.summary.duplicate }}</b></span>
             <span class="stat err">错误 <b>{{ preview.summary.error }}</b></span>
@@ -251,51 +255,56 @@
             <span>中文释义</span>
             <span>状态</span>
           </div>
-          <div
-            v-for="(e, i) in preview.entries"
-            :key="i"
-            class="imp-row"
-            :class="e.status"
-          >
-            <span class="imp-seq">{{ e.seq }}</span>
-            <span class="imp-cell">
-              <input
-                v-if="e.status !== 'error'"
-                v-model="e.word"
-                class="inp sm"
-                spellcheck="false"
-              />
-              <span v-else class="imp-static">{{ e.word || '—' }}</span>
-            </span>
-            <span class="imp-pos">
-              <input
-                v-if="e.status !== 'error'"
-                v-model="e.posText"
-                class="inp sm"
-                spellcheck="false"
-                placeholder="n., adj."
-              />
-              <span v-else class="imp-static">{{ (e.pos || []).join('/') || '—' }}</span>
-            </span>
-            <span class="imp-cell">
-              <input
-                v-if="e.status !== 'error'"
-                v-model="e.cn"
-                class="inp sm"
-              />
-              <span v-else class="imp-static">{{ e.cn || '—' }}</span>
-            </span>
-            <span class="imp-status">
-              <em v-if="e.status === 'ok'" class="tag ok">正常</em>
-              <em v-else-if="e.status === 'warn'" class="tag warn">提示</em>
-              <em v-else-if="e.status === 'duplicate'" class="tag dup">重复</em>
-              <em v-else class="tag err">错误</em>
-              <label v-if="e.status === 'duplicate'" class="ov">
-                <input v-model="e.overwrite" type="checkbox" /> 覆盖
-              </label>
-              <span v-if="e.issues.length" class="imp-msg">{{ issueText(e) }}</span>
-            </span>
-          </div>
+          <template v-for="(e, i) in preview.entries" :key="i">
+            <div class="imp-row" :class="e.status">
+              <span class="imp-seq">{{ e.seq }}</span>
+              <span class="imp-cell">
+                <input
+                  v-if="e.status !== 'error'"
+                  v-model="e.word"
+                  class="inp sm"
+                  spellcheck="false"
+                />
+                <span v-else class="imp-static">{{ e.word || '—' }}</span>
+              </span>
+              <span class="imp-pos">
+                <input
+                  v-if="e.status !== 'error'"
+                  v-model="e.posText"
+                  class="inp sm"
+                  spellcheck="false"
+                  placeholder="n., adj."
+                />
+                <span v-else class="imp-static">{{ (e.pos || []).join('/') || '—' }}</span>
+              </span>
+              <span class="imp-cell">
+                <input
+                  v-if="e.status !== 'error'"
+                  v-model="e.cn"
+                  class="inp sm"
+                />
+                <span v-else class="imp-static">{{ e.cn || '—' }}</span>
+              </span>
+              <span class="imp-status">
+                <em v-if="(e.merged_count || 1) > 1" class="tag merge">合并 {{ e.merged_count }} 条</em>
+                <em v-if="e.status === 'ok'" class="tag ok">正常</em>
+                <em v-else-if="e.status === 'warn'" class="tag warn">提示</em>
+                <em v-else-if="e.status === 'duplicate'" class="tag dup">重复</em>
+                <em v-else class="tag err">错误</em>
+                <label v-if="e.status === 'duplicate'" class="ov">
+                  <input v-model="e.overwrite" type="checkbox" /> 覆盖释义
+                </label>
+                <span v-if="e.issues.length" class="imp-msg">{{ issueText(e) }}</span>
+              </span>
+            </div>
+            <div
+              v-if="(e.merged_count || 1) > 1 || (e.merge_notes && e.merge_notes.length)"
+              class="imp-detail"
+            >
+              <span v-if="(e.merged_count || 1) > 1">已合并 {{ e.merged_count }} 条：{{ sourceText(e) }}</span>
+              <span v-for="(n, ni) in (e.merge_notes || [])" :key="ni">· {{ n }}</span>
+            </div>
+          </template>
         </div>
       </div>
 
@@ -308,7 +317,9 @@
             </button>
           </template>
           <template v-else>
-            <span class="footer-note">将导入 {{ importCount }} 条 · 跳过 {{ skipCount }} 条</span>
+            <span class="footer-note">
+              将导入 {{ importCount }} 条 · 跳过 {{ skipCount }} 条<template v-if="mergedCount"> · 合并 {{ mergedCount }} 条重复</template>
+            </span>
             <button class="btn" @click="resetImport">重新选择</button>
             <button class="btn primary" :disabled="importing || !importCount" @click="confirmImport">
               {{ importing ? '导入中…' : '确认导入' }}
@@ -1012,8 +1023,8 @@ const save = async () => {
     }
     dialog.value = false
     load()
-  } catch {
-    ElMessage.error('保存失败')
+  } catch (err) {
+    ElMessage.error(err?.response?.data?.detail || '保存失败')
   } finally {
     saving.value = false
   }
@@ -1352,14 +1363,15 @@ const preview = ref(null)
 const importable = computed(() =>
   preview.value ? preview.value.entries.filter(e => e.status !== 'error') : []
 )
-const importCount = computed(() =>
-  importable.value.filter(e => e.status !== 'duplicate' || e.overwrite).length
-)
+const importCount = computed(() => importable.value.length)
 const skipCount = computed(() =>
   preview.value ? preview.value.entries.length - importCount.value : 0
 )
+const mergedCount = computed(() => preview.value?.summary?.merged_entries || 0)
 
 const issueText = (entry) => entry.issues.map(i => i.msg).join('；')
+const sourceText = (entry) =>
+  (entry.sources || []).map(s => `${s.file} #${s.seq}`).join(' · ')
 
 const openImport = () => {
   resetImport()
@@ -1419,17 +1431,16 @@ const parsePdfFile = async () => {
 
 const confirmImport = async () => {
   if (!preview.value || !importCount.value) return
-  const entries = importable.value
-    .filter(e => e.status !== 'duplicate' || e.overwrite)
-    .map(e => ({
-      seq: e.seq,
-      word: (e.word || '').trim(),
-      ipa: e.ipa || '',
-      pos: (e.posText || '').split(/[,，、/]+/).map(s => s.trim()).filter(Boolean),
-      cn: (e.cn || '').trim(),
-      action: e.status === 'duplicate' ? 'overwrite' : 'insert',
-      existing_id: e.existing_id || null
-    }))
+  const entries = importable.value.map(e => ({
+    seq: e.seq,
+    word: (e.word || '').trim(),
+    ipa: e.ipa || '',
+    pos: (e.posText || '').split(/[,，、/]+/).map(s => s.trim()).filter(Boolean),
+    cn: (e.cn || '').trim(),
+    senses: e.senses || [],
+    action: e.status === 'duplicate' ? (e.overwrite ? 'replace' : 'merge') : 'insert',
+    existing_id: e.existing_id || null
+  }))
   importing.value = true
   try {
     const { data } = await commitPdf({
@@ -1439,7 +1450,7 @@ const confirmImport = async () => {
       entries
     })
     ElMessage.success(
-      `导入完成：新增 ${data.inserted} 条，覆盖 ${data.updated} 条，跳过 ${data.skipped} 条`
+      `导入完成：新增 ${data.inserted} 条，合并 ${data.merged || 0} 条，覆盖 ${data.updated} 条，跳过 ${data.skipped} 条`
     )
     importDialog.value = false
     resetImport()
@@ -1490,6 +1501,16 @@ onMounted(() => {
 .brand .muted {
   font-size: 12.5px;
   color: var(--muted);
+}
+
+.settings-link {
+  color: var(--accent);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.settings-link:hover {
+  text-decoration: underline;
 }
 
 .toolbar {
@@ -2185,6 +2206,10 @@ onMounted(() => {
   color: #c94f4f;
 }
 
+.stat.merge b {
+  color: #3b6cb0;
+}
+
 .imp-problems {
   margin-bottom: 10px;
   font-size: 12px;
@@ -2289,6 +2314,21 @@ onMounted(() => {
 .tag.err {
   color: #c94f4f;
   border-color: rgba(201, 79, 79, 0.4);
+}
+
+.tag.merge {
+  color: #3b6cb0;
+  border-color: rgba(59, 108, 176, 0.4);
+}
+
+.imp-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 2px 12px 8px 64px;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: rgba(59, 108, 176, 0.05);
 }
 
 .imp-msg {

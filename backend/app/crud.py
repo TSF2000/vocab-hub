@@ -7,7 +7,7 @@ from typing import Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import func, or_
 
-from .models import Assignment, AssignmentItem, Word, WordList, WordMark
+from .models import Assignment, AssignmentItem, Word, WordList, WordMark, WordSource
 from .timeutil import future_str, now_str
 
 
@@ -261,15 +261,21 @@ def _ensure_word_list(db: Session, source: str, list_no: int) -> None:
 
 
 def create_word(db: Session, data: dict) -> Word:
+    from .services.word_merge import norm_key as merge_key, split_by_pos
+
     list_no = db.query(func.max(Word.list_no)).scalar() or 1
     max_seq = db.query(func.max(Word.seq)).filter(Word.list_no == list_no).scalar() or 0
     w = Word(
         list_no=list_no,
         seq=max_seq + 1,
         word=data["word"].strip(),
+        norm_key=merge_key(data["word"]),
         ipa=data.get("ipa", ""),
         pos=json.dumps(data.get("pos", []), ensure_ascii=False),
         cn=data.get("cn", ""),
+        senses_data=json.dumps(
+            split_by_pos(data.get("cn", ""), data.get("pos") or []), ensure_ascii=False
+        ),
         roots=data.get("roots", ""),
         roots_data=json.dumps(data.get("roots_data") or {}, ensure_ascii=False),
         kin=data.get("kin", ""),
@@ -285,10 +291,16 @@ def create_word(db: Session, data: dict) -> Word:
 
 
 def update_word(db: Session, word: Word, data: dict) -> Word:
+    from .services.word_merge import norm_key as merge_key, split_by_pos
+
     word.word = data["word"].strip()
+    word.norm_key = merge_key(word.word)
     word.ipa = data.get("ipa", "")
     word.pos = json.dumps(data.get("pos", []), ensure_ascii=False)
     word.cn = data.get("cn", "")
+    word.senses_data = json.dumps(
+        split_by_pos(word.cn, data.get("pos") or []), ensure_ascii=False
+    )
     word.roots = data.get("roots", "")
     if data.get("roots_data") is not None:
         word.roots_data = json.dumps(data.get("roots_data") or {}, ensure_ascii=False)
@@ -538,18 +550,78 @@ def word_index(db: Session) -> dict[str, dict]:
     return index
 
 
+def word_merge_index(db: Session) -> dict[str, dict]:
+    """Map L1 norm_key -> full existing fields used by merge-on-write.
+
+    Matching is done in Python (not SQL) because the table collation is
+    case- and accent-insensitive, which would be looser than the L1 rule.
+    """
+    from .services.word_merge import norm_key as merge_key
+
+    index: dict[str, dict] = {}
+    rows = (
+        db.query(
+            Word.id,
+            Word.word,
+            Word.list_no,
+            Word.seq,
+            Word.ipa,
+            Word.pos,
+            Word.cn,
+            Word.senses_data,
+            Word.source,
+        )
+        .filter(Word.deleted_at == "")
+        .order_by(Word.list_no, Word.id)
+        .all()
+    )
+
+    for word_id, word, list_no, seq, ipa, pos_json, cn, senses_json, source in rows:
+        key = merge_key(word)
+        if not key or key in index:
+            continue
+        try:
+            pos_list = json.loads(pos_json or "[]")
+            if not isinstance(pos_list, list):
+                pos_list = []
+        except (json.JSONDecodeError, TypeError):
+            pos_list = []
+        try:
+            senses = json.loads(senses_json or "[]")
+            if not isinstance(senses, list):
+                senses = []
+        except (json.JSONDecodeError, TypeError):
+            senses = []
+        index[key] = {
+            "id": word_id,
+            "word": word,
+            "list_no": list_no,
+            "seq": seq or 0,
+            "ipa": ipa or "",
+            "pos": pos_list,
+            "cn": cn or "",
+            "senses": senses,
+            "source": source or "",
+        }
+    return index
+
+
 def next_list_no(db: Session) -> int:
     return (db.query(func.max(Word.list_no)).scalar() or 0) + 1
 
 
 def create_import_word(db: Session, list_no: int, data: dict, source: str) -> Word:
+    from .services.word_merge import norm_key as merge_key
+
     w = Word(
         list_no=list_no,
         seq=data.get("seq") or 0,
         word=data["word"].strip(),
+        norm_key=merge_key(data["word"]),
         ipa=data.get("ipa", ""),
         pos=json.dumps(data.get("pos", []), ensure_ascii=False),
         cn=data.get("cn", ""),
+        senses_data=json.dumps(data.get("senses") or [], ensure_ascii=False),
         roots=data.get("roots", ""),
         roots_data=json.dumps(data.get("roots_data") or {}, ensure_ascii=False),
         kin=data.get("kin", ""),
@@ -564,17 +636,108 @@ def create_import_word(db: Session, list_no: int, data: dict, source: str) -> Wo
 
 
 def overwrite_import_word(db: Session, word: Word, data: dict, source: str) -> Word:
+    """显式 replace：覆盖释义结构，保留 list_no、主来源与例句/词根。"""
+    from .services.word_merge import norm_key as merge_key, split_by_pos
+
     if data.get("seq"):
         word.seq = data["seq"]
     if data.get("ipa"):
         word.ipa = data["ipa"]
-    if data.get("pos"):
-        word.pos = json.dumps(data["pos"], ensure_ascii=False)
     if data.get("cn"):
         word.cn = data["cn"]
-    if source:
-        word.source = source
+        senses = data.get("senses") or split_by_pos(
+            data["cn"], data.get("pos") or []
+        )
+        word.senses_data = json.dumps(senses, ensure_ascii=False)
+    if data.get("pos"):
+        word.pos = json.dumps(data["pos"], ensure_ascii=False)
+    word.norm_key = merge_key(word.word)
     return word
+
+
+def record_word_source(
+    db: Session,
+    word: Word,
+    source: str,
+    list_no: int = 0,
+    seq: int = 0,
+) -> None:
+    """记一条来源；唯一键 (word_id, source, seq) 保证重复导入幂等。"""
+    source = (source or "").strip()
+    if not source:
+        return
+    seq = seq or 0
+    exists = (
+        db.query(WordSource.id)
+        .filter(
+            WordSource.word_id == word.id,
+            WordSource.source == source,
+            WordSource.seq == seq,
+        )
+        .first()
+    )
+    if exists:
+        return
+    db.add(
+        WordSource(
+            word_id=word.id,
+            source=source,
+            list_no=list_no or word.list_no or 0,
+            seq=seq,
+            created_at=now_str(),
+        )
+    )
+
+
+def _entry_senses(entry: dict) -> list[dict]:
+    from .services.word_merge import senses_of
+
+    return senses_of(
+        {
+            "cn": entry.get("cn") or "",
+            "pos": entry.get("pos") or [],
+            "senses": entry.get("senses"),
+        }
+    )
+
+
+def _sense_count(senses: list[dict]) -> int:
+    return sum(len(s.get("cn") or []) for s in senses)
+
+
+def merge_import_word(
+    db: Session,
+    word: Word,
+    data: dict,
+    source: str,
+    list_no: int = 0,
+) -> bool:
+    """把导入条目并入已有词条：义项追加去重，不覆盖人工内容。
+
+    返回是否真的新增了义项；没有新增时不改写 cn，避免重排已有标点。
+    """
+    from .services.word_merge import merge_sense_groups, norm_pos, render_cn
+
+    current = _entry_senses(
+        {"cn": word.cn, "pos": json.loads(word.pos or "[]"), "senses": word.senses}
+    )
+    incoming = _entry_senses(data)
+    merged, _notes = merge_sense_groups([current, incoming])
+    added = _sense_count(merged) > _sense_count(current)
+    if added:
+        word.cn = render_cn(merged)
+        word.senses_data = json.dumps(merged, ensure_ascii=False)
+        poses = [norm_pos(p) for p in json.loads(word.pos or "[]")]
+        poses = [p for p in poses if p]
+        for sense in merged:
+            pos = norm_pos(sense.get("pos"))
+            if pos and pos not in poses:
+                poses.append(pos)
+        word.pos = json.dumps(poses, ensure_ascii=False)
+    if not (word.ipa or "").strip() and (data.get("ipa") or "").strip():
+        word.ipa = data["ipa"].strip()
+    record_word_source(db, word, source, list_no, data.get("seq") or 0)
+    return added
 
 
 # ---------------------------------------------------------------- marks

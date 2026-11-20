@@ -150,8 +150,8 @@ def _needs_join(prev: str, nxt: str) -> bool:
     return False
 
 
-def _parse_block(block: list[tuple[float, str]]) -> tuple[list[str], str]:
-    """Split a definition block into (pos list, meaning text)."""
+def _parse_block(block: list[tuple[float, str]]) -> tuple[list[str], str, list[dict]]:
+    """Split a definition block into (pos list, meaning text, per-pos senses)."""
     pos_list: list[str] = []
     segments: list[list[str]] = []
     for y, raw in block:
@@ -173,7 +173,8 @@ def _parse_block(block: list[tuple[float, str]]) -> tuple[list[str], str]:
             segments.append(["", text])
         prev_y = y
     cn = "；".join(s[1] for s in segments if s[1])
-    return pos_list, _clean_definition(cn)
+    senses = [{"pos": s[0], "cn": s[1]} for s in segments if s[1]]
+    return pos_list, _clean_definition(cn), senses
 
 
 def parse_pdf(path: str) -> dict:
@@ -212,6 +213,7 @@ def parse_pdf(path: str) -> dict:
             if best_i is None or (best_d is not None and best_d > 20):
                 raw_entries.append({
                     "seq": seq, "word": "", "pos": [], "cn": "", "ipa": "",
+                    "senses": [],
                     "issues": [{"level": "error", "msg": "未解析到英文单词"}],
                 })
                 continue
@@ -222,15 +224,16 @@ def parse_pdf(path: str) -> dict:
 
         for seq, word, widx in paired:
             entry_lines = definitions.get(widx, [])
-            pos_list, cn = [], ""
+            pos_list, cn, senses = [], "", []
             if entry_lines:
-                pos_list, cn = _parse_block(entry_lines)
+                pos_list, cn, senses = _parse_block(entry_lines)
             raw_entries.append({
                 "seq": seq,
                 "word": normalize(word),
                 "pos": pos_list,
                 "cn": cn,
                 "ipa": "",
+                "senses": senses,
                 "issues": [],
             })
 
@@ -269,6 +272,8 @@ def parse_pdf(path: str) -> dict:
 
 def validate_entry(entry: dict, existing: dict) -> None:
     """Append validation issues (word / Chinese meaning / duplicates) in place."""
+    from .word_merge import norm_key
+
     word = entry["word"].strip()
     if not word:
         if not any(i["msg"] == "未解析到英文单词" for i in entry["issues"]):
@@ -282,7 +287,7 @@ def validate_entry(entry: dict, existing: dict) -> None:
     if not entry.get("pos"):
         entry["issues"].append({"level": "warn", "msg": "缺少词性"})
 
-    found = existing.get(word.lower())
+    found = existing.get(norm_key(word))
     if found and not any(i["msg"].startswith("库内已存在") for i in entry["issues"]):
         entry["issues"].append({
             "level": "warn",

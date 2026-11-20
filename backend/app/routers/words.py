@@ -277,6 +277,14 @@ def create_word(
 ):
     if not payload.word.strip():
         raise HTTPException(status_code=400, detail="单词不能为空")
+    from ..services.word_merge import norm_key as merge_key
+
+    found = crud.word_merge_index(db).get(merge_key(payload.word))
+    if found:
+        raise HTTPException(
+            status_code=409,
+            detail=f"词库已存在该词（List {found['list_no']}，id {found['id']}）",
+        )
     w = crud.create_word(db, payload.model_dump())
     return _to_out(w)
 

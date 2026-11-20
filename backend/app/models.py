@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """SQLAlchemy models."""
+import json
+
 from sqlalchemy import Column, DateTime, Index, Integer, String, Text, UniqueConstraint
 
 from .database import Base
@@ -19,9 +21,11 @@ class Word(Base):
     list_no = Column(Integer, nullable=False, index=True)
     seq = Column(Integer, default=0)  # position inside its list, starting from 1
     word = Column(String(255), nullable=False, index=True)
+    norm_key = Column(String(255), default="", index=True)  # L1 merge key, see services/word_merge.py
     ipa = Column(String(255), default="")
     pos = Column(Text, default="[]")  # JSON array string, e.g. ["n.","v."]
     cn = Column(Text, default="")
+    senses_data = Column(Text, default="[]")  # JSON: [{"pos":"vt.","cn":["描述","描写"]}]
     roots = Column(Text, default="")
     roots_data = Column(Text, default="{}")  # structured JSON: parts / explanation / kin / source
     kin = Column(Text, default="")
@@ -34,6 +38,31 @@ class Word(Base):
 
     def __repr__(self):
         return f"<Word {self.list_no}.{self.word}>"
+
+    @property
+    def senses(self) -> list[dict]:
+        try:
+            data = json.loads(self.senses_data or "[]")
+        except (json.JSONDecodeError, TypeError):
+            return []
+        return data if isinstance(data, list) else []
+
+
+class WordSource(Base):
+    """Every PDF (source, list_no, seq) a word was imported from."""
+
+    __tablename__ = "word_sources"
+    __table_args__ = (
+        UniqueConstraint("word_id", "source", "seq", name="uq_word_source"),
+        _MYSQL,
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    word_id = Column(Integer, nullable=False, index=True)
+    source = Column(String(255), default="", index=True)
+    list_no = Column(Integer, default=0)
+    seq = Column(Integer, default=0)
+    created_at = Column(String(32), default="")
 
 
 class User(Base):
