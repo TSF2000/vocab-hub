@@ -65,6 +65,17 @@ async def cache_headers(request, call_next):
         response.headers["Cache-Control"] = "no-cache"
     return response
 
+@app.on_event("startup")
+def _warn_missing_dict() -> None:
+    from . import dict_db
+
+    if not dict_db.available():
+        print(
+            "[dict] 未找到本地词典库 backend/data/dict.db，单词补全与词典查询将为空。\n"
+            "[dict] 请执行：python scripts/build_dict.py --if-missing"
+        )
+
+
 app.include_router(auth.router)
 app.include_router(admin.router)
 app.include_router(teacher.router)

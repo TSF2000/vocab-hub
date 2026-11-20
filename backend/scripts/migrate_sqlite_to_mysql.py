@@ -30,6 +30,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
 from app import config
+from app.db_url import explain_db_error
 
 # app.database 在导入时就会建立引擎；目标库不存在时导入即失败。
 # 因此模型与 Base 延迟到 ensure_database() 之后再导入（见 main / 各 upsert 函数）。
@@ -160,20 +161,30 @@ def main() -> None:
         print("[migrate] 未配置 VOCAB_DB_URL，跳过迁移；应用将使用 SQLite。")
         print("[migrate] 如需迁移，请在 backend/.env 里设置 MySQL 连接串后重试。")
         return
-    if not os.path.isfile(args.sqlite):
-        print(f"[migrate] 未找到 SQLite 源文件：{args.sqlite}，跳过迁移。")
-        print("[migrate] 目标 MySQL 现有数据不受影响。")
+    if str(args.mysql_url).startswith("sqlite"):
+        print("[migrate] VOCAB_DB_URL 指向 SQLite，无需迁移。")
         return
 
     safe_url = make_url(args.mysql_url).render_as_string(hide_password=True)
-    print(f"[migrate] 源 SQLite：{args.sqlite}")
     print(f"[migrate] 目标 MySQL：{safe_url}")
+
+    # 先确保目标库存在：全新设备没有 SQLite 源文件时也要能建库。
+    try:
+        ensure_database(args.mysql_url)
+    except Exception as exc:  # noqa: BLE001
+        print("[migrate] " + explain_db_error(exc, args.mysql_url, action="准备 MySQL 数据库").replace("\n", "\n[migrate] "))
+        sys.exit(1)
+
+    if not os.path.isfile(args.sqlite):
+        print(f"[migrate] 未找到 SQLite 源文件：{args.sqlite}，跳过数据迁移。")
+        print("[migrate] 全新环境：目标库已就绪，稍后由 scripts/init_db.py 建表并创建初始管理员。")
+        return
+
+    print(f"[migrate] 源 SQLite：{args.sqlite}")
 
     engine = None
     session = None
     try:
-        ensure_database(args.mysql_url)
-
         from app.database import Base
         from app.models import (
             AuthToken,
@@ -231,10 +242,9 @@ def main() -> None:
         print(f"MySQL 当前合计：words {total_words} 行，word_marks {total_marks} 行")
         print("登录令牌按 token_hash 迁移；源库没有 auth_tokens 表时自动跳过。")
         print("音频文件和导入资料仍在原目录，未复制。")
-    except Exception as exc:  # noqa: BLE001 - 部署阶段需要明确报错但继续
-        print(f"[migrate] 迁移失败：{type(exc).__name__}: {exc}")
-        print("[migrate] 目标：", safe_url)
-        print("[migrate] 应用启动时会再次检测连接，失败则回退到 SQLite；修复配置后重启即可。")
+    except Exception as exc:  # noqa: BLE001 - 部署阶段需要明确报错
+        print("[migrate] " + explain_db_error(exc, args.mysql_url, action="迁移数据").replace("\n", "\n[migrate] "))
+        print("[migrate] 现有 MySQL 数据不会被清空；修复配置后重新部署即可。")
         sys.exit(1)
     finally:
         if session is not None:

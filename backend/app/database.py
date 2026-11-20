@@ -8,6 +8,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker, declarative_base
 
 from . import config
+from .db_url import explain_db_error, safe_db_url
 
 os.makedirs(config.DATA_DIR, exist_ok=True)
 
@@ -34,25 +35,26 @@ def _build_engine():
     if config.DB_URL.startswith("sqlite"):
         return _sqlite_engine()
 
-    safe_url = make_url(config.DB_URL).render_as_string(hide_password=True)
-    mysql_engine = create_engine(
-        config.DB_URL,
-        pool_pre_ping=True,
-        pool_recycle=3600,
-        echo=False,
-        pool_size=5,
-        max_overflow=10,
-    )
+    safe_url = safe_db_url(config.DB_URL)
     try:
+        mysql_engine = create_engine(
+            config.DB_URL,
+            pool_pre_ping=True,
+            pool_recycle=3600,
+            echo=False,
+            pool_size=5,
+            max_overflow=10,
+        )
         with mysql_engine.connect() as conn:
             conn.execute(text("SELECT 1"))
     except Exception as exc:  # noqa: BLE001 - fail fast instead of diverging data
-        mysql_engine.dispose()
-        print(f"[db] MySQL 连接失败：{type(exc).__name__}: {exc}")
-        print(f"[db] 目标：{safe_url}")
-        raise RuntimeError(
-            "MySQL 连接失败，已停止启动；请修复 VOCAB_DB_URL 后重启。"
-        ) from exc
+        try:
+            mysql_engine.dispose()
+        except Exception:  # noqa: BLE001 - 引擎可能尚未创建
+            pass
+        message = explain_db_error(exc, config.DB_URL, action="启动时连接 MySQL")
+        print("[db] " + message.replace("\n", "\n[db] "))
+        raise RuntimeError(message) from exc
 
     print(f"[db] 使用 MySQL：{safe_url}")
     return mysql_engine

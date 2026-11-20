@@ -409,20 +409,53 @@ def build(csv_path: str, cmu_path: str | None, out_path: str) -> dict:
     return {"entries": parsed, "forms": form_count, "size_mb": size_mb, "seconds": elapsed}
 
 
-def main() -> None:
+def dict_ready(path: str) -> bool:
+    """dict.db 已存在且包含词典条目。"""
+    if not os.path.isfile(path) or os.path.getsize(path) < 1_000_000:
+        return False
+    try:
+        with sqlite3.connect(f"file:{path.replace(os.sep, '/')}?mode=ro", uri=True) as conn:
+            row = conn.execute(
+                "SELECT value FROM dict_meta WHERE key = 'entries'"
+            ).fetchone()
+            return bool(row and str(row[0]).isdigit() and int(row[0]) > 0)
+    except sqlite3.Error:
+        return False
+
+
+def main() -> int:
     parser = argparse.ArgumentParser(description="构建本地 ECDICT 词典库")
     parser.add_argument("--csv", default=None, help="ECDICT CSV 路径（默认自动下载）")
     parser.add_argument("--cmudict", default=None, help="CMUdict dict.txt 路径")
     parser.add_argument("--no-cmudict", action="store_true", help="不使用 CMUdict 补音标")
     parser.add_argument("--out", default=DEFAULT_OUT, help="输出 dict.db 路径")
+    parser.add_argument(
+        "--if-missing",
+        action="store_true",
+        help="dict.db 已存在且有效时直接跳过（部署流程使用）",
+    )
     args = parser.parse_args()
 
-    csv_path = args.csv or ensure_ecdict_csv(DEFAULT_CSV)
-    cmu_path = None
-    if not args.no_cmudict:
-        cmu_path = args.cmudict or ensure_cmudict(DEFAULT_CMU)
-    build(csv_path, cmu_path, args.out)
+    if args.if_missing and dict_ready(args.out):
+        log(f"[dict] 已存在有效词典库，跳过构建：{args.out}")
+        return 0
+
+    try:
+        csv_path = args.csv or ensure_ecdict_csv(DEFAULT_CSV)
+        cmu_path = None
+        if not args.no_cmudict:
+            cmu_path = args.cmudict or ensure_cmudict(DEFAULT_CMU)
+        build(csv_path, cmu_path, args.out)
+    except Exception as exc:  # noqa: BLE001 - 部署阶段给出可执行建议
+        log(f"[dict] 构建失败（{type(exc).__name__}）：{exc}")
+        log(
+            "[dict] 可手动下载 ECDICT CSV（约 70 MB）后重试：\n"
+            "       https://github.com/skywind3000/ECDICT/raw/master/ecdict.csv\n"
+            f"       保存为 {DEFAULT_CSV}，再执行 python scripts/build_dict.py"
+        )
+        return 2
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

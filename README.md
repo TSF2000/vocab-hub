@@ -179,16 +179,17 @@ FastAPI 自动接口文档：`http://localhost:8000/docs`。
 
 旧版本的全局熟词/错题会在首次升级时自动归到第一个管理员账号，其他账号从空熟词本/错题本开始。逻辑删除账号只禁止登录并保留数据，不提供恢复。
 
-### 启动时自动执行
+### 部署时自动执行
 
-后端启动时会：
+应用启动时不再建表或迁移，以下步骤由一键部署脚本在启动服务前完成（也可手动按顺序执行）：
 
-1. 创建 `backend/data/`；未配置 `VOCAB_DB_URL` 时创建 SQLite 数据库（不存在时）。
-2. 自动建表，并执行当前代码中的轻量字段升级（含 `word_marks.user_id` 与唯一约束重建、管理员引导、旧标记归属）。
-3. 启动后台线程，为缺失内容生成音频。
-4. 启动后台线程，通过在线词典补全缺失音标。
+1. `scripts/prepare_db.py`：检查数据库配置。未配置 `VOCAB_DB_URL` 时使用 SQLite；配置 MySQL 时自动创建 `utf8mb4` 数据库并校验连接，错误会明确指出是服务未启动、账号密码错误还是缺少权限。
+2. `scripts/build_dict.py --if-missing`：构建本地离线词典 `backend/data/dict.db`。首次会从 npmmirror 下载 ECDICT 与 CMUdict（约 70 MB），并缓存 `ecdict.csv`、`cmudict.txt`；已有有效 `dict.db` 时自动跳过。
+3. `scripts/migrate_sqlite_to_mysql.py`：存在 `backend/data/vocab.db` 且配置了 MySQL 时，幂等同步历史数据；全新环境没有 SQLite 源文件时自动跳过。
+4. `scripts/init_db.py`：建表、执行轻量字段升级、创建初始管理员并引导词表。
+5. `scripts/prewarm.py` 与 `scripts/check_audio.py`：预热并校验音频/音标缓存。
 
-不需要手动执行建表 SQL。使用 MySQL 时，数据库本身需要先存在（迁移脚本会自动创建），表结构由后端启动时创建。全新环境首次启动是空词库，可在“词库管理”中手动新增单词或导入 PDF。
+全新环境首次启动是空词库，可在“词库管理”中手动新增单词或导入 PDF。`dict.db` 只影响词典查询与自动补全，缺失时应用仍可启动，但接口会返回空结果。
 
 音频和音标后台任务依赖网络，失败不会替代数据库中的已有内容；已生成的 MP3 会保存在本地并复用。数据量较大或网络较慢时，首次补全可能持续一段时间。
 
@@ -209,7 +210,16 @@ VOCAB_DB_URL=mysql+pymysql://root:你的密码@127.0.0.1:3306/vocab_hub?charset=
 $env:VOCAB_DB_URL = "mysql+pymysql://root:你的密码@127.0.0.1:3306/vocab_hub?charset=utf8mb4"
 ```
 
-3. 启动后端。首次启动会自动创建 `words`、`word_marks`、`users`、`auth_tokens`、`practice_sessions`、`practice_questions` 表，字符集为 `utf8mb4`，并创建初始管理员 `admin / 123456`。
+3. 执行部署脚本或手动运行 `python scripts/prepare_db.py`。脚本会连接 MySQL 服务并自动创建 `vocab_hub` 库（字符集 `utf8mb4`）；随后 `scripts/init_db.py` 建表并创建初始管理员 `admin / 123456`。
+4. MySQL 账号需要目标库的建库/建表权限。推荐使用专用账号：
+
+```sql
+CREATE USER 'vocab'@'127.0.0.1' IDENTIFIED BY '你的密码';
+GRANT ALL PRIVILEGES ON vocab_hub.* TO 'vocab'@'127.0.0.1';
+FLUSH PRIVILEGES;
+```
+
+如果启动时提示 `cryptography package is required`，说明 MySQL 8 使用了 `caching_sha2_password`，请执行 `python -m pip install cryptography`（`requirements.txt` 已包含）。
 
 存量 SQLite 数据通过迁移脚本导入 MySQL。脚本会自动创建目标库，按主键或唯一键更新已有记录，可重复执行：
 
@@ -238,6 +248,8 @@ python scripts\migrate_sqlite_to_mysql.py --sqlite data\vocab.db --mysql-url "my
 | `vocab_hub` MySQL 库 | 单词、账号、熟词/错题、练习历史（使用 MySQL 时，用 `mysqldump` 备份） | 必须 |
 | `backend/data/files/` | 导入的原始资料 | 建议 |
 | `backend/audio/word/` | 已生成音频 | 需要离线发音时建议 |
+| `backend/data/dict.db` | 离线词典（ECDICT + CMUdict） | 不需要，部署脚本可重建 |
+| `backend/data/ecdict.csv`、`cmudict.txt` | 词典源文件缓存 | 不需要，可重新下载 |
 | `backend/data/tmp_import/` | 未确认的 PDF 预览 | 不需要 |
 
 `backend/data/`、`backend/audio/`、前后端 `dist/` 和 `frontend/node_modules/` 均已被 `.gitignore` 排除。克隆代码或迁移机器时，需要另外复制要保留的数据文件。
@@ -345,9 +357,11 @@ FastAPI 会：
 
 ## 7. 服务器一键部署
 
-仓库根目录提供两个一键脚本，重复执行即完成更新（拉取代码 → 安装依赖 → 构建前端 → 迁移数据 → 校验音频缓存 → 重启服务）。`backend/data/`、`backend/audio/` 不在 git 中，更新不会覆盖数据库、资料和音频缓存。
+仓库根目录提供两个一键脚本，重复执行即完成更新（拉取代码 → 安装依赖 → 预检/创建数据库 → 构建前端 → 构建词典 → 迁移数据 → 初始化表结构 → 校验音频缓存 → 重启服务）。`backend/data/`、`backend/audio/` 不在 git 中，更新不会覆盖数据库、资料和音频缓存。
 
-数据迁移由 `backend/scripts/migrate_sqlite_to_mysql.py` 自动执行：配置了 `VOCAB_DB_URL` 时把 `backend/data/vocab.db` 中的数据幂等同步到 MySQL；未配置或连接失败时打印原因并跳过迁移，后端启动时检测到 MySQL 不可用会自动回退到 SQLite，修复配置后重启即可切回 MySQL。
+`backend/scripts/prepare_db.py` 会在迁移前检查 MySQL：自动创建 `vocab_hub` 库（`utf8mb4`），并对“服务未启动、账号密码错误、无建库/建表权限、缺少 PyMySQL/cryptography”等情况输出具体修复建议，不再打印原始异常堆栈。配置了 `VOCAB_DB_URL` 但连接失败时部署会中止，不会静默切换到 SQLite 造成两套数据。
+
+词典构建由 `backend/scripts/build_dict.py --if-missing` 自动执行：首次下载 ECDICT/CMUdict 到 `backend/data/` 并生成 `dict.db`，之后重复部署直接跳过。没有网络时可先把 `ecdict.csv` 放到 `backend/data/` 再执行脚本。
 
 音频缓存校验由 `backend/scripts/check_audio.py` 完成：按词库重新计算应有的单词发音、中文释义和英文例句音频，文件缺失、过小或 MP3 头损坏时删除并用 edge-tts 重新生成。校验只读本地文件，速度很快；只有需要补齐时才联网生成。首次部署若例句音频尚未生成，默认并发 8 大约需要 5–6 分钟（约 900 条），之后每次部署通常只需几秒。
 
@@ -373,6 +387,8 @@ sudo bash deploy.sh
 | `VOCAB_PORT` | `8000` | 服务端口 |
 | `VOCAB_SERVICE` | `vocab-hub` | systemd 服务名 |
 | `VOCAB_SKIP_AUDIO_CHECK` | 空 | 设为 `1` 跳过部署时的音频校验 |
+| `VOCAB_SKIP_DICT_BUILD` | 空 | 设为 `1` 跳过词典库构建 |
+| `VOCAB_DB_URL` | 空（SQLite） | 部署时设置会写入 `/etc/default/vocab-hub`，供服务使用 |
 
 日常管理：
 
@@ -395,7 +411,12 @@ Set-ExecutionPolicy -Scope Process Bypass -Force
 
 脚本会安装依赖（缺失时尝试 winget 安装）、构建前端、同步 `backend/dist`，并注册名为 `vocab-hub` 的开机自启计划任务，立即启动服务。
 
-可选参数：`-Port 8080`、`-Dir C:\vocab-hub`、`-Branch master`、`-RepoUrl <仓库地址>`、`-SkipAudioCheck`。不在仓库目录执行时会自动克隆到 `-Dir`（默认 `C:\ProgramData\vocab-hub`）。
+可选参数：`-Port 8080`、`-Dir C:\vocab-hub`、`-Branch master`、`-RepoUrl <仓库地址>`、`-SkipAudioCheck`、`-SkipDictBuild`、`-DbUrl "mysql+pymysql://..."`。设置 `-DbUrl` 或环境变量 `VOCAB_DB_URL` 时会写入 `backend\.env`，计划任务启动的服务也会读取；未设置则使用 SQLite。不在仓库目录执行时会自动克隆到 `-Dir`（默认 `C:\ProgramData\vocab-hub`）。
+
+```powershell
+# 使用 MySQL 的示例（密码含特殊字符时建议用单引号）
+.\deploy.ps1 -DbUrl 'mysql+pymysql://vocab:你的密码@127.0.0.1:3306/vocab_hub?charset=utf8mb4'
+```
 
 日常管理：
 

@@ -10,9 +10,10 @@ vocab-hub 一键拉取部署脚本（Windows，计划任务开机自启）
     .\deploy.ps1 -Port 8080
     .\deploy.ps1 -RepoUrl https://github.com/TSF2000/vocab-hub.git -Branch master -Dir C:\vocab-hub
 
-重复执行即完成更新：拉取代码 -> 安装依赖 -> 构建前端 -> 迁移数据 -> 初始化表结构 -> 校验音频缓存 -> 预热 -> 重启服务。
+重复执行即完成更新：拉取代码 -> 安装依赖 -> 预检数据库 -> 构建前端 -> 构建词典 -> 迁移数据 -> 初始化表结构 -> 校验音频缓存 -> 预热 -> 重启服务。
 backend\data、backend\audio 不在 git 中，更新不会覆盖数据库、资料和音频缓存。
-数据迁移会自动执行；配置了 MySQL 但连接失败时部署会中止，不再静默回退 SQLite。
+用 -DbUrl 或 VOCAB_DB_URL 指定 MySQL；脚本会写入 backend\.env 并自动建库，连接失败时中止而不会静默回退 SQLite。
+词典库 backend\data\dict.db 首次部署自动下载 ECDICT/CMUdict 并构建（约 100 MB）；加 -SkipDictBuild 可跳过。
 音频缓存校验会补齐缺失或损坏的单词发音、中文释义和例句语音；加 -SkipAudioCheck 可跳过。
 #>
 [CmdletBinding()]
@@ -22,8 +23,10 @@ param(
     [string]$Dir = (Join-Path $env:ProgramData "vocab-hub"),
     [int]$Port = 8000,
     [string]$ServiceName = "vocab-hub",
+    [string]$DbUrl = "",
     [switch]$RunOnly,
-    [switch]$SkipAudioCheck
+    [switch]$SkipAudioCheck,
+    [switch]$SkipDictBuild
 )
 
 $ErrorActionPreference = "Stop"
@@ -40,6 +43,32 @@ function Write-Warn([string]$Message) {
 function Fail([string]$Message) {
     Write-Host "[错误] $Message" -ForegroundColor Red
     exit 1
+}
+
+function Set-BackendDbUrl([string]$BackendDir, [string]$DatabaseUrl) {
+    $envFile = Join-Path $BackendDir ".env"
+    $lines = @()
+    if (Test-Path $envFile) {
+        $lines = @(Get-Content -Path $envFile -Encoding UTF8)
+    }
+    $updated = New-Object System.Collections.Generic.List[string]
+    $found = $false
+    foreach ($line in $lines) {
+        if ($line -match '^\s*VOCAB_DB_URL\s*=') {
+            if (-not $found) {
+                $updated.Add("VOCAB_DB_URL=$DatabaseUrl")
+                $found = $true
+            }
+        }
+        else {
+            $updated.Add($line)
+        }
+    }
+    if (-not $found) { $updated.Add("VOCAB_DB_URL=$DatabaseUrl") }
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllLines($envFile, $updated, $utf8)
+    $env:VOCAB_DB_URL = $DatabaseUrl
+    Write-Host "[配置] 已写入 $envFile 的 VOCAB_DB_URL（密码不会显示）" -ForegroundColor Cyan
 }
 
 # 计划任务调用此分支：前台运行服务
@@ -137,6 +166,23 @@ $pythonExe = Join-Path $backend ".venv\Scripts\python.exe"
 
 New-Item -ItemType Directory -Path (Join-Path $backend "data"), (Join-Path $backend "audio\word") -Force | Out-Null
 
+# ---------- 数据库连接配置 ----------
+
+$databaseUrl = if ($DbUrl) { $DbUrl } else { $env:VOCAB_DB_URL }
+if ($databaseUrl) {
+    Set-BackendDbUrl -BackendDir $backend -DatabaseUrl $databaseUrl
+}
+else {
+    $mysqlService = Get-Service -Name "MySQL*" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($mysqlService) {
+        Write-Warn "检测到 MySQL 服务（$($mysqlService.Name)），但未提供 -DbUrl 或 VOCAB_DB_URL，本次使用 SQLite。"
+        Write-Warn "如需 MySQL，请重新执行：.\deploy.ps1 -DbUrl 'mysql+pymysql://用户:密码@127.0.0.1:3306/vocab_hub?charset=utf8mb4'"
+    }
+    else {
+        Write-Host "[配置] 未提供 -DbUrl 或 VOCAB_DB_URL，将使用 SQLite（backend\data\vocab.db）" -ForegroundColor Cyan
+    }
+}
+
 # ---------- 后端依赖 ----------
 
 Write-Step "安装 Python 依赖"
@@ -177,9 +223,43 @@ if (Test-Path (Join-Path $backend "dist")) {
 }
 Copy-Item -Recurse (Join-Path $frontend "dist") (Join-Path $backend "dist")
 
+# ---------- 数据库预检 ----------
+
+Write-Step "检查数据库配置（MySQL 自动建库 / 字符集校验）"
+Push-Location $backend
+try {
+    $env:TZ = "Asia/Shanghai"
+    & $pythonExe "scripts\prepare_db.py"
+    if ($LASTEXITCODE -ne 0) {
+        Fail "数据库预检失败。请按上方提示修复 MySQL 服务、账号权限或 backend\.env 中的 VOCAB_DB_URL 后重试"
+    }
+}
+finally {
+    Pop-Location
+}
+
+# ---------- 词典库 ----------
+
+if ($SkipDictBuild) {
+    Write-Step "跳过词典库构建（-SkipDictBuild）"
+}
+else {
+    Write-Step "构建本地词典库（首次下载 ECDICT/CMUdict，约 100 MB）"
+    Push-Location $backend
+    try {
+        & $pythonExe "scripts\build_dict.py" --if-missing
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warn "词典库构建失败，应用可以启动，但词典查询与自动补全为空。联网后重试：cd `"$backend`"; .\.venv\Scripts\python.exe scripts\build_dict.py"
+        }
+    }
+    finally {
+        Pop-Location
+    }
+}
+
 # ---------- 数据迁移 ----------
 
-Write-Step "迁移 SQLite 数据到 MySQL"
+Write-Step "迁移 SQLite 数据到 MySQL（全新环境自动跳过）"
 Push-Location $backend
 try {
     $env:TZ = "Asia/Shanghai"
@@ -200,7 +280,7 @@ try {
     $env:TZ = "Asia/Shanghai"
     & $pythonExe "scripts\init_db.py"
     if ($LASTEXITCODE -ne 0) {
-        Fail "数据库初始化失败：请检查 backend\.env 中的 VOCAB_DB_URL 以及 MySQL 是否可用"
+        Fail "数据库初始化失败。请查看上方可读错误，修复后重新执行 deploy.ps1"
     }
 }
 finally {

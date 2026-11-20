@@ -15,10 +15,13 @@
 #   VOCAB_SERVICE   systemd 服务名，默认 vocab-hub
 #   VOCAB_PYTHON    Python 命令，默认 python3
 #   VOCAB_SKIP_AUDIO_CHECK  设为 1 跳过音频缓存校验
+#   VOCAB_SKIP_DICT_BUILD   设为 1 跳过词典库构建
+#   VOCAB_DB_URL            MySQL 连接串，写入运行配置供服务使用
 #
-# 重复执行即完成更新：拉取代码 -> 安装依赖 -> 构建前端 -> 迁移数据 -> 初始化表结构 -> 校验音频缓存 -> 预热 -> 重启服务。
+# 重复执行即完成更新：拉取代码 -> 安装依赖 -> 预检数据库 -> 构建前端 -> 构建词典 -> 迁移数据 -> 初始化表结构 -> 校验音频缓存 -> 预热 -> 重启服务。
 # backend/data、backend/audio 不在 git 中，更新不会覆盖数据库、资料和音频缓存。
-# 配置了 MySQL 但连接失败时部署会中止，不再静默回退 SQLite。
+# 用 VOCAB_DB_URL 指定 MySQL 时会写入 /etc/default/<service>；脚本自动建库，连接失败时中止，不会静默回退 SQLite。
+# 词典库 backend/data/dict.db 首次部署自动下载 ECDICT/CMUdict 并构建；VOCAB_SKIP_DICT_BUILD=1 可跳过。
 # 音频缓存校验会补齐缺失或损坏的单词发音、中文释义和例句语音；首次补齐例句可能耗时数分钟。
 
 set -euo pipefail
@@ -143,6 +146,34 @@ if [ "$RUN_USER" != "root" ]; then
     chown -R "$RUN_USER":"$(id -gn "$RUN_USER")" "$APP_DIR/backend/data" "$APP_DIR/backend/audio" 2>/dev/null || true
 fi
 
+# ---------- 运行配置 ----------
+
+if [ ! -f "$ENV_FILE" ]; then
+    log "生成配置文件：$ENV_FILE（修改后执行 systemctl restart $SERVICE_NAME 生效）"
+    cat > "$ENV_FILE" <<'EOF'
+# vocab-hub 运行配置（仅在这里放数据库、本地模型等设置）
+# VOCAB_DB_URL=mysql+pymysql://user:password@127.0.0.1:3306/vocab_hub?charset=utf8mb4
+# VOCAB_LOCAL_LLM_BASE_URL=http://127.0.0.1:1234/v1
+# VOCAB_LOCAL_LLM_MODEL=
+EOF
+    chmod 644 "$ENV_FILE"
+fi
+
+# 部署命令里显式传入的 MySQL 连接串写入运行配置，供 systemd 与实际服务共用
+if [ -n "${VOCAB_DB_URL:-}" ]; then
+    grep -v '^VOCAB_DB_URL=' "$ENV_FILE" > "$ENV_FILE.tmp" || true
+    printf 'VOCAB_DB_URL=%s\n' "$VOCAB_DB_URL" >> "$ENV_FILE.tmp"
+    mv "$ENV_FILE.tmp" "$ENV_FILE"
+    chmod 600 "$ENV_FILE"
+    log "已把 VOCAB_DB_URL 写入 $ENV_FILE（密码不会显示）"
+else
+    if command -v mysql >/dev/null 2>&1 || systemctl list-unit-files 2>/dev/null | grep -Eiq '^(mysql|mariadb)'; then
+        warn "检测到本机 MySQL，但未提供 VOCAB_DB_URL，本次使用 SQLite。如需 MySQL，请设置连接串后重新部署。"
+    else
+        log "未提供 VOCAB_DB_URL，将使用 SQLite（$APP_DIR/backend/data/vocab.db）"
+    fi
+fi
+
 # ---------- 后端依赖 ----------
 
 log "安装 Python 依赖"
@@ -173,9 +204,31 @@ if [ "$RUN_USER" != "root" ]; then
     chown -R "$RUN_USER":"$(id -gn "$RUN_USER")" "$APP_DIR/frontend/node_modules" "$APP_DIR/backend/dist" 2>/dev/null || true
 fi
 
+# ---------- 词典库 ----------
+
+if [ "${VOCAB_SKIP_DICT_BUILD:-0}" = "1" ]; then
+    log "跳过词典库构建（VOCAB_SKIP_DICT_BUILD=1）"
+else
+    log "构建本地词典库（首次下载 ECDICT/CMUdict，约 100 MB）"
+    "$APP_DIR/backend/.venv/bin/python" "$APP_DIR/backend/scripts/build_dict.py" --if-missing \
+        || warn "词典库构建失败，应用可以启动，但词典查询与自动补全为空。联网后重试：$APP_DIR/backend/.venv/bin/python $APP_DIR/backend/scripts/build_dict.py"
+fi
+
+# ---------- 数据库预检 ----------
+
+log "检查数据库配置（MySQL 自动建库 / 字符集校验）"
+(
+    if [ -f "$ENV_FILE" ]; then
+        set -a
+        . "$ENV_FILE"
+        set +a
+    fi
+    "$APP_DIR/backend/.venv/bin/python" "$APP_DIR/backend/scripts/prepare_db.py"
+) || die "数据库预检失败。请按上方提示修复 MySQL 服务、账号权限或 $ENV_FILE 中的 VOCAB_DB_URL"
+
 # ---------- 数据迁移 ----------
 
-log "迁移 SQLite 数据到 MySQL"
+log "迁移 SQLite 数据到 MySQL（全新环境自动跳过）"
 (
     if [ -f "$ENV_FILE" ]; then
         set -a
@@ -196,7 +249,7 @@ log "初始化数据库结构（幂等迁移、引导账号与词表）"
     fi
     export TZ=Asia/Shanghai
     "$APP_DIR/backend/.venv/bin/python" "$APP_DIR/backend/scripts/init_db.py"
-) || die "数据库初始化失败：请检查 $ENV_FILE 中的 VOCAB_DB_URL 以及 MySQL 是否可用"
+) || die "数据库初始化失败。请查看上方可读错误，修复后重新执行 deploy.sh"
 
 log "预热音频与音标缓存"
 (
@@ -252,17 +305,6 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 EOF
-
-if [ ! -f "$ENV_FILE" ]; then
-    log "生成配置文件：$ENV_FILE（修改后执行 systemctl restart $SERVICE_NAME 生效）"
-    cat > "$ENV_FILE" <<'EOF'
-# vocab-hub 运行配置（仅在这里放数据库、本地模型等设置）
-# VOCAB_DB_URL=mysql+pymysql://user:password@127.0.0.1:3306/vocab_hub?charset=utf8mb4
-# VOCAB_LOCAL_LLM_BASE_URL=http://127.0.0.1:1234/v1
-# VOCAB_LOCAL_LLM_MODEL=
-EOF
-    chmod 644 "$ENV_FILE"
-fi
 
 systemctl daemon-reload
 systemctl enable "$SERVICE_NAME"
