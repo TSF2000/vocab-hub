@@ -50,14 +50,28 @@ def _describe(name: str) -> dict:
 
 
 @router.get("")
-def list_files():
+def list_files(db: Session = Depends(get_db)):
+    """List material files: disk holds the bytes, source_files holds metadata."""
     if not os.path.isdir(config.FILES_DIR):
         return []
-    names = sorted(
-        n for n in os.listdir(config.FILES_DIR)
-        if os.path.isfile(os.path.join(config.FILES_DIR, n)) and not n.startswith(".")
-    )
-    return [_describe(n) for n in names]
+    records = crud.source_files_by_name(db)
+    items = []
+    for name in sorted(os.listdir(config.FILES_DIR)):
+        path = os.path.join(config.FILES_DIR, name)
+        if name.startswith(".") or not os.path.isfile(path):
+            continue
+        info = _describe(name)
+        record = records.get(name)
+        if record is not None:
+            info["list_no"] = record.list_no or 0
+            info["imported_by"] = record.imported_by or 0
+            info["imported_by_name"] = record.imported_by_name or ""
+        else:
+            info["list_no"] = 0
+            info["imported_by"] = 0
+            info["imported_by_name"] = ""
+        items.append(info)
+    return items
 
 
 @router.get("/{name}")
@@ -97,6 +111,7 @@ def delete_file(
             )
         deleted_words = crud.delete_words(db, ids)
     os.remove(path)
+    crud.delete_source_file(db, name)
     log_audit(
         db,
         admin,

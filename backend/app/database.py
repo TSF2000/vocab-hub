@@ -437,6 +437,85 @@ def _backfill_student_profiles() -> None:
         db.close()
 
 
+def _migrate_source_files(conn) -> None:
+    """Add uploader columns to existing file records (idempotent)."""
+    if "source_files" not in inspect(conn).get_table_names():
+        return
+    _add_column(
+        conn,
+        "source_files",
+        "imported_by",
+        "imported_by INTEGER NOT NULL DEFAULT 0",
+    )
+    _add_column(
+        conn,
+        "source_files",
+        "imported_by_name",
+        "imported_by_name VARCHAR(64) NOT NULL DEFAULT ''",
+    )
+    _ensure_index(conn, "source_files", "ix_source_files_imported_by", "imported_by")
+
+
+def _backfill_source_file_records() -> None:
+    """Register material files already on disk so the library lists them.
+
+    Idempotent: existing rows are only refreshed (size/ext), never duplicated.
+    Legacy rows without an uploader are attributed to the administrator.
+    """
+    from .models import SourceFile, User
+    from .services.auth import now_str
+
+    if not os.path.isdir(config.FILES_DIR):
+        return
+
+    db = SessionLocal()
+    try:
+        admin = (
+            db.query(User)
+            .filter(User.role == "admin", User.deleted_at == "")
+            .order_by(User.id)
+            .first()
+        )
+        known = {row.name: row for row in db.query(SourceFile).all()}
+        for name in sorted(os.listdir(config.FILES_DIR)):
+            path = os.path.join(config.FILES_DIR, name)
+            if name.startswith(".") or not os.path.isfile(path):
+                continue
+            size = os.path.getsize(path)
+            ext = os.path.splitext(name)[1].lstrip(".").lower()
+            m = re.match(r"list[_\-\s]?(\d+)", name, re.I)
+            list_no = int(m.group(1)) if m else 0
+            row = known.get(name)
+            if row is None:
+                db.add(
+                    SourceFile(
+                        name=name,
+                        ext=ext,
+                        size=size,
+                        list_no=list_no,
+                        imported_by=admin.id if admin else 0,
+                        imported_by_name=admin.username if admin else "",
+                        created_at=now_str(),
+                    )
+                )
+                continue
+            row.ext = ext
+            row.size = size
+            if list_no:
+                row.list_no = list_no
+        if admin:
+            db.query(SourceFile).filter(
+                SourceFile.imported_by == 0,
+                SourceFile.imported_by_name == "",
+            ).update(
+                {SourceFile.imported_by: admin.id, SourceFile.imported_by_name: admin.username},
+                synchronize_session=False,
+            )
+        db.commit()
+    finally:
+        db.close()
+
+
 def _ensure_admin_and_claim() -> None:
     """Create the bootstrap administrator and hand legacy marks to it."""
     from . import config
@@ -497,7 +576,9 @@ def init_db():
         _migrate_identity_and_sessions(conn)
         _migrate_lessons(conn)
         _migrate_word_merge(conn)
+        _migrate_source_files(conn)
     _ensure_admin_and_claim()
     _backfill_word_lists()
     _backfill_word_merge()
     _backfill_student_profiles()
+    _backfill_source_file_records()

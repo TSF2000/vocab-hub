@@ -65,6 +65,26 @@ class WordSource(Base):
     created_at = Column(String(32), default="")
 
 
+class SourceFile(Base):
+    """A downloadable material file registered in the library.
+
+    The file bytes live in FILES_DIR; this row keeps the library listing
+    stable and will carry the uploader for future access control.
+    """
+
+    __tablename__ = "source_files"
+    __table_args__ = _MYSQL
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(255), nullable=False, unique=True, index=True)
+    ext = Column(String(16), default="")
+    size = Column(Integer, default=0)
+    list_no = Column(Integer, default=0)
+    imported_by = Column(Integer, nullable=False, default=0, index=True)
+    imported_by_name = Column(String(64), nullable=False, default="")
+    created_at = Column(String(32), default="")
+
+
 class User(Base):
     """Login account. Deletion is logical: deleted_at is set and data is kept."""
 

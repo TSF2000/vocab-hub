@@ -18,6 +18,7 @@
           </div>
           <div class="file-meta">
             <span>{{ formatSize(f.size) }}</span>
+            <span v-if="f.imported_by_name">导入人：{{ f.imported_by_name }}</span>
           </div>
         </div>
 

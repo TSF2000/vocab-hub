@@ -1,13 +1,22 @@
 # -*- coding: utf-8 -*-
 """Database CRUD operations."""
 import json
+import os
 import re
 from typing import Optional
 
 from sqlalchemy.orm import Session
 from sqlalchemy import func, or_
 
-from .models import Assignment, AssignmentItem, Word, WordList, WordMark, WordSource
+from .models import (
+    Assignment,
+    AssignmentItem,
+    SourceFile,
+    Word,
+    WordList,
+    WordMark,
+    WordSource,
+)
 from .timeutil import future_str, now_str
 
 
@@ -237,6 +246,53 @@ def list_sources(db: Session) -> list[dict]:
     ]
     items.sort(key=lambda x: (x["list_no"], x["source"]))
     return items
+
+
+def source_files_by_name(db: Session) -> dict[str, SourceFile]:
+    """Registered material files keyed by file name."""
+    return {row.name: row for row in db.query(SourceFile).all()}
+
+
+def upsert_source_file(
+    db: Session,
+    name: str,
+    size: int = 0,
+    list_no: int = 0,
+    user_id: int = 0,
+    user_name: str = "",
+) -> SourceFile | None:
+    """Register a material file once; repeated calls only refresh metadata."""
+    name = (name or "").strip()
+    if not name:
+        return None
+    ext = os.path.splitext(name)[1].lstrip(".").lower()
+    row = db.query(SourceFile).filter(SourceFile.name == name).first()
+    if row is None:
+        row = SourceFile(
+            name=name,
+            ext=ext,
+            size=size or 0,
+            list_no=list_no or 0,
+            imported_by=user_id or 0,
+            imported_by_name=user_name or "",
+            created_at=now_str(),
+        )
+        db.add(row)
+        return row
+    row.ext = ext
+    row.size = size or 0
+    if list_no:
+        row.list_no = list_no
+    if user_id:
+        row.imported_by = user_id
+        row.imported_by_name = user_name or ""
+    return row
+
+
+def delete_source_file(db: Session, name: str) -> None:
+    db.query(SourceFile).filter(SourceFile.name == name).delete(
+        synchronize_session=False
+    )
 
 
 def _ensure_word_list(db: Session, source: str, list_no: int) -> None:

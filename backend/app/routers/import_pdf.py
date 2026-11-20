@@ -167,7 +167,7 @@ async def preview_pdf(
 def commit_pdf(
     payload: ImportCommit,
     db: Session = Depends(get_db),
-    _admin: User = Depends(require_admin),
+    admin: User = Depends(require_admin),
 ):
     if not TOKEN_RE.match(payload.token or ""):
         raise HTTPException(status_code=400, detail="无效的上传标识")
@@ -268,6 +268,15 @@ def commit_pdf(
     dest = os.path.join(config.FILES_DIR, name)
     shutil.copyfile(tmp_path, dest)
     os.remove(tmp_path)
+    crud.upsert_source_file(
+        db,
+        name,
+        size=os.path.getsize(dest),
+        list_no=payload.list_no,
+        user_id=admin.id,
+        user_name=admin.username,
+    )
+    db.commit()
 
     return {
         "inserted": inserted,
