@@ -13,9 +13,11 @@ const routes = [
   { path: '/files', name: 'files', component: () => import('../views/Files.vue') },
   { path: '/teacher', name: 'teacher', component: () => import('../views/Teacher.vue'), meta: { requiresAuth: true, requiresStaff: true } },
   { path: '/teacher/schedule', name: 'teacher-schedule', component: () => import('../views/Schedule.vue'), meta: { requiresAuth: true, requiresStaff: true } },
-  { path: '/teacher/audit', name: 'teacher-audit', component: () => import('../views/Audit.vue'), meta: { requiresAuth: true, requiresStaff: true } },
+  { path: '/teacher/audit', redirect: '/logs' },
+  { path: '/logs', name: 'logs', component: () => import('../views/Logs.vue'), meta: { requiresAuth: true, requiresStaff: true } },
   { path: '/schedule', name: 'my-schedule', component: () => import('../views/StudentSchedule.vue'), meta: { requiresAuth: true, requiresStudent: true } },
-  { path: '/admin', name: 'admin', component: () => import('../views/Admin.vue'), meta: { requiresAuth: true, requiresAdmin: true } },
+  { path: '/vocab', name: 'vocab', component: () => import('../views/Admin.vue'), meta: { requiresAuth: true, requiresAdmin: true } },
+  { path: '/admin', redirect: '/vocab' },
   { path: '/admin/accounts', name: 'admin-accounts', component: () => import('../views/AdminAccounts.vue'), meta: { requiresAuth: true, requiresAdmin: true } },
   { path: '/admin/settings', name: 'admin-settings', component: () => import('../views/Settings.vue'), meta: { requiresAuth: true, requiresAdmin: true } }
 ]

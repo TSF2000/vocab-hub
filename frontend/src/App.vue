@@ -12,8 +12,10 @@
           <router-link v-if="isLoggedIn" to="/marks" class="nav-link" :class="{ active: $route.path === '/marks' }">复习本</router-link>
           <router-link v-if="isLoggedIn" to="/history" class="nav-link" :class="{ active: $route.path.startsWith('/history') }">练习历史</router-link>
           <router-link to="/files" class="nav-link" :class="{ active: $route.path === '/files' }">文件下载</router-link>
+          <router-link v-if="isAdmin" to="/vocab" class="nav-link" :class="{ active: $route.path.startsWith('/vocab') }">词库管理</router-link>
           <router-link v-if="isStaff" to="/teacher" class="nav-link" :class="{ active: $route.path === '/teacher' }">教学管理</router-link>
-          <router-link v-if="isAdmin" to="/admin" class="nav-link" :class="{ active: $route.path.startsWith('/admin') }">管理后台</router-link>
+          <router-link v-if="isStaff" to="/logs" class="nav-link" :class="{ active: $route.path.startsWith('/logs') }">日志</router-link>
+          <router-link v-if="isAdmin" to="/admin/accounts" class="nav-link" :class="{ active: $route.path.startsWith('/admin') }">后台管理</router-link>
         </nav>
         <div class="topbar-right">
           <el-dropdown v-if="isLoggedIn" trigger="click" @command="onUserCommand">
@@ -27,7 +29,8 @@
                 <el-dropdown-item command="password">修改密码</el-dropdown-item>
                 <el-dropdown-item v-if="isStudent" command="schedule">我的课表</el-dropdown-item>
                 <el-dropdown-item v-if="isStaff" command="teacher">教学管理</el-dropdown-item>
-                <el-dropdown-item v-if="isAdmin" command="admin">管理后台</el-dropdown-item>
+                <el-dropdown-item v-if="isStaff" command="logs">日志</el-dropdown-item>
+                <el-dropdown-item v-if="isAdmin" command="admin">后台管理</el-dropdown-item>
                 <el-dropdown-item command="logout" divided>退出登录</el-dropdown-item>
               </el-dropdown-menu>
             </template>
@@ -153,7 +156,11 @@ const onUserCommand = async (command) => {
     return
   }
   if (command === 'admin') {
-    router.push('/admin')
+    router.push('/admin/accounts')
+    return
+  }
+  if (command === 'logs') {
+    router.push('/logs')
     return
   }
   if (command === 'teacher') {

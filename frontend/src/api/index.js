@@ -91,6 +91,10 @@ export const getTeacherAuditLogs = (params) => api.get('/teacher/audit-logs', { 
 
 export const getAuditActions = () => api.get('/admin/audit-logs/actions')
 
+export const getAccessLogs = (params) => api.get('/admin/access-logs', { params })
+
+export const getAccessLogRoutes = () => api.get('/admin/access-logs/routes')
+
 export const exportAuditLogs = (params) =>
   api.get('/admin/audit-logs/export', { params, responseType: 'blob', timeout: 120000 })
 

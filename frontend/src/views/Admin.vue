@@ -1,6 +1,5 @@
 <template>
   <div class="page">
-    <AdminTabs />
     <header class="brand">
       <div class="kicker">ADMIN · VOCABULARY</div>
       <h1>词库管理</h1>
@@ -729,7 +728,6 @@ import {
   lookupWord
 } from '../api'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import AdminTabs from '../components/AdminTabs.vue'
 import WordRootsCard from '../components/WordRootsCard.vue'
 
 const words = ref([])

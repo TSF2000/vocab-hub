@@ -1,15 +1,14 @@
 <template>
   <div class="page">
-    <StaffTabs />
     <header class="head">
       <div>
-        <div class="kicker">TEACHING · AUDIT</div>
-        <h1>审计日志</h1>
+        <div class="kicker">AUDIT · LOGS</div>
+        <h1>日志</h1>
         <div class="muted">
-          登录与关键操作留痕，只追加不修改；IP 超过 90 天自动脱敏
+          操作留痕、登录记录与游客访问，只追加不修改
         </div>
       </div>
-      <div v-if="isAdmin" class="head-actions">
+      <div v-if="isAdmin && tab === 'audit'" class="head-actions">
         <button class="btn ghost" :disabled="exporting" @click="exportCsv">
           {{ exporting ? '导出中…' : '导出 CSV' }}
         </button>
@@ -20,6 +19,7 @@
       <div class="tabs">
         <button class="mini" :class="{ active: tab === 'audit' }" @click="switchTab('audit')">操作日志</button>
         <button v-if="isAdmin" class="mini" :class="{ active: tab === 'login' }" @click="switchTab('login')">登录日志</button>
+        <button v-if="isAdmin" class="mini" :class="{ active: tab === 'guest' }" @click="switchTab('guest')">访客日志</button>
       </div>
 
       <div class="filters">
@@ -74,7 +74,7 @@
             />
           </el-select>
         </template>
-        <template v-else>
+        <template v-else-if="tab === 'login'">
           <el-input
             v-model="filters.username"
             clearable
@@ -93,6 +93,43 @@
             <el-option value="false" label="失败" />
           </el-select>
         </template>
+        <template v-else>
+          <el-select
+            v-model="filters.route"
+            clearable
+            filterable
+            placeholder="全部路由"
+            class="filter-select"
+            @change="reload"
+          >
+            <el-option v-for="key in routes" :key="key" :label="routeLabel(key)" :value="key" />
+          </el-select>
+          <el-select
+            v-model="filters.status"
+            clearable
+            placeholder="全部状态"
+            class="filter-select"
+            @change="reload"
+          >
+            <el-option v-for="code in statusOptions" :key="code" :label="String(code)" :value="code" />
+          </el-select>
+          <el-select
+            v-model="filters.device"
+            clearable
+            placeholder="全部设备"
+            class="filter-select"
+            @change="reload"
+          >
+            <el-option v-for="item in deviceOptions" :key="item.value" :label="item.label" :value="item.value" />
+          </el-select>
+          <el-checkbox v-model="filters.include_bots" class="bot-toggle" @change="reload">
+            包含爬虫
+          </el-checkbox>
+        </template>
+      </div>
+
+      <div v-if="tab === 'guest'" class="notice">
+        只统计入口页与公开只读接口的访问：站内页面切换不单独记录，同一网络与设备的访客会合并；IP 已脱敏。
       </div>
 
       <div v-if="loading" class="empty">加载中…</div>
@@ -134,7 +171,7 @@
               </template>
             </el-table-column>
           </template>
-          <template v-else>
+          <template v-else-if="tab === 'login'">
             <el-table-column label="时间" min-width="150">
               <template #default="{ row }">{{ row.created_at }}</template>
             </el-table-column>
@@ -163,6 +200,40 @@
               </template>
             </el-table-column>
           </template>
+          <template v-else>
+            <el-table-column label="日期" width="110" prop="stat_date" />
+            <el-table-column label="路由" min-width="170">
+              <template #default="{ row }">
+                <div class="name">{{ routeLabel(row.route_key) }}</div>
+                <div class="sub path">{{ row.path || '—' }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="状态" width="90">
+              <template #default="{ row }">
+                <span class="status" :class="row.status_code >= 400 ? 'failed' : 'success'">
+                  {{ row.status_code }}
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column label="次数" width="80" prop="hit_count" />
+            <el-table-column label="平均耗时" width="100">
+              <template #default="{ row }">{{ row.avg_duration_ms }} ms</template>
+            </el-table-column>
+            <el-table-column label="访客" width="110">
+              <template #default="{ row }">
+                <span class="visitor">{{ (row.visitor_key || '').slice(0, 8) || '—' }}</span>
+                <span v-if="row.is_bot" class="bot-tag">爬虫</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="IP" min-width="110" prop="ip" />
+            <el-table-column label="设备" width="90" prop="device_type" />
+            <el-table-column label="最近访问" min-width="150">
+              <template #default="{ row }">
+                <div>{{ row.last_at }}</div>
+                <div class="sub">首次 {{ row.first_at }}</div>
+              </template>
+            </el-table-column>
+          </template>
         </el-table>
 
         <div class="load-more">
@@ -178,9 +249,10 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import StaffTabs from '../components/StaffTabs.vue'
 import {
   exportAuditLogs,
+  getAccessLogRoutes,
+  getAccessLogs,
   getAuditActions,
   getAuditLogs,
   getLoginLogs,
@@ -204,7 +276,11 @@ const filters = reactive({
   action: '',
   student_id: null,
   username: '',
-  success: ''
+  success: '',
+  route: '',
+  status: null,
+  device: '',
+  include_bots: false
 })
 const items = ref([])
 const nextCursor = ref('')
@@ -212,6 +288,15 @@ const loading = ref(false)
 const exporting = ref(false)
 const actions = ref([])
 const students = ref([])
+const routes = ref([])
+
+const statusOptions = [200, 304, 400, 403, 404, 429, 500]
+const deviceOptions = [
+  { value: 'desktop', label: '桌面' },
+  { value: 'mobile', label: '手机' },
+  { value: 'tablet', label: '平板' },
+  { value: 'unknown', label: '未知' }
+]
 
 const labels = {
   'user.create': '创建账号',
@@ -232,6 +317,10 @@ const labels = {
   'settings.local_llm.reset': '恢复默认模型配置'
 }
 const actionLabel = (action) => labels[action] || action || '—'
+const routeLabel = (key) => {
+  if (!key) return '—'
+  return key.replace(/^api:/, '').replace(/^page:/, '页面 ')
+}
 const targetLabel = (row) => {
   const types = {
     user: '账号',
@@ -253,6 +342,11 @@ const params = () => {
   if (tab.value === 'login') {
     if (filters.username) result.username = filters.username
     if (filters.success !== '') result.success = filters.success === 'true'
+  } else if (tab.value === 'guest') {
+    if (filters.route) result.route = filters.route
+    if (filters.status) result.status = filters.status
+    if (filters.device) result.device = filters.device
+    if (filters.include_bots) result.include_bots = true
   } else {
     if (filters.action) result.action = filters.action
     if (filters.student_id) {
@@ -267,6 +361,7 @@ const fetchPage = (cursor) => {
   const query = params()
   if (cursor) query.cursor = cursor
   if (tab.value === 'login') return getLoginLogs(query)
+  if (tab.value === 'guest') return getAccessLogs(query)
   if (isAdmin.value) return getAuditLogs(query)
   return getTeacherAuditLogs(query)
 }
@@ -282,7 +377,7 @@ const load = async (reset = true) => {
     items.value = reset ? data.items || [] : [...items.value, ...(data.items || [])]
     nextCursor.value = data.next_cursor || ''
   } catch (error) {
-    ElMessage.error(error?.response?.data?.detail || '加载审计日志失败')
+    ElMessage.error(error?.response?.data?.detail || '加载日志失败')
   } finally {
     loading.value = false
   }
@@ -316,8 +411,12 @@ const exportCsv = async () => {
 const loadMeta = async () => {
   try {
     if (isAdmin.value) {
-      const { data } = await getAuditActions()
-      actions.value = data.items || []
+      const [actionRes, routeRes] = await Promise.all([
+        getAuditActions(),
+        getAccessLogRoutes()
+      ])
+      actions.value = actionRes.data.items || []
+      routes.value = routeRes.data.items || []
     }
     const { data } = await getTeacherStudents()
     students.value = data.items || []
@@ -383,6 +482,7 @@ h1 {
 .filters {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 10px;
   margin-bottom: 14px;
 }
@@ -390,6 +490,21 @@ h1 {
 .range-picker {
   flex: 0 0 auto;
   --el-date-editor-width: 260px;
+}
+
+.bot-toggle {
+  font-size: 12.5px;
+  color: var(--zh);
+}
+
+.notice {
+  margin: -2px 0 14px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .empty {
@@ -411,11 +526,34 @@ h1 {
   font-size: 11.5px;
 }
 
+.path {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ua {
   max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.visitor {
+  font-family: 'Consolas', 'SFMono-Regular', monospace;
+  font-size: 12px;
+  color: var(--zh);
+}
+
+.bot-tag {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
 }
 
 .status {
@@ -500,6 +638,7 @@ h1 {
 
   .filters {
     flex-direction: column;
+    align-items: stretch;
   }
 
   .filter-select,

@@ -2,7 +2,6 @@
   <nav class="staff-tabs">
     <router-link to="/teacher" class="tab" :class="{ active: $route.path === '/teacher' }">学生</router-link>
     <router-link to="/teacher/schedule" class="tab" :class="{ active: $route.path === '/teacher/schedule' }">排课</router-link>
-    <router-link to="/teacher/audit" class="tab" :class="{ active: $route.path === '/teacher/audit' }">审计</router-link>
   </nav>
 </template>
 

@@ -1,6 +1,5 @@
 <template>
   <nav class="admin-tabs">
-    <router-link to="/admin" class="tab" :class="{ active: $route.path === '/admin' }">词库</router-link>
     <router-link to="/admin/accounts" class="tab" :class="{ active: $route.path === '/admin/accounts' }">账号</router-link>
     <router-link to="/admin/settings" class="tab" :class="{ active: $route.path === '/admin/settings' }">系统设置</router-link>
   </nav>
