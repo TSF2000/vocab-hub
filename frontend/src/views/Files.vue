@@ -13,8 +13,24 @@
       </div>
     </header>
 
+    <div class="tools">
+      <el-input
+        v-model="query"
+        class="file-search"
+        placeholder="搜索文件名、导入人或目录名"
+        clearable
+      />
+      <div class="tool-meta">
+        <span v-if="keywords.length" class="result-count">命中 {{ resultCount }} 个文件</span>
+        <button v-if="query" class="lnk" @click="query = ''">清除搜索</button>
+      </div>
+    </div>
+
     <div v-if="isAdmin && selectedNames.length" class="batch-bar">
-      <span class="batch-count">已选 {{ selectedNames.length }} 个文件</span>
+      <span class="batch-count">
+        已选 {{ selectedNames.length }} 个文件
+        <em v-if="offResultCount">（其中 {{ offResultCount }} 个不在当前结果）</em>
+      </span>
       <el-select v-model="batchDirId" class="batch-select" placeholder="目标目录">
         <el-option :value="0" label="未分类" />
         <el-option v-for="d in dirs" :key="d.id" :value="d.id" :label="d.name" />
@@ -36,8 +52,9 @@
             />
           </label>
           <button class="dir-toggle" @click="toggleGroup(g.key)">
-            <span class="dir-caret">{{ collapsed[g.key] ? '▸' : '▾' }}</span>
+            <span class="dir-caret">{{ groupOpen(g) ? '▾' : '▸' }}</span>
             <span class="dir-name">{{ g.name }}</span>
+            <span v-if="g.dirMatched" class="hit-tag">目录匹配</span>
             <span class="dir-count">{{ g.files.length }}</span>
           </button>
           <div v-if="isAdmin && g.id" class="dir-ops">
@@ -46,38 +63,58 @@
           </div>
         </div>
 
-        <div v-show="!collapsed[g.key]" class="file-list">
-          <article v-for="(f, i) in g.files" :key="f.name" class="file-card" :class="{ 'with-check': isAdmin }">
+        <div v-show="groupOpen(g)" class="file-list">
+          <article v-for="f in g.files" :key="f.name" class="file-card" :class="{ 'with-check': isAdmin }">
             <label v-if="isAdmin" class="file-check">
               <input type="checkbox" :checked="isSelected(f.name)" @change="toggleFile(f)" />
             </label>
-            <div class="file-index">{{ i + 1 }}</div>
 
             <div class="file-icon">{{ f.ext ? f.ext.toUpperCase() : 'FILE' }}</div>
 
             <div class="file-info">
               <div class="file-name-row">
-                <span class="file-title">{{ f.name }}</span>
+                <span class="file-title">
+                  <template v-for="(part, pi) in highlightParts(f.name)" :key="pi">
+                    <mark v-if="part.hit">{{ part.text }}</mark>
+                    <template v-else>{{ part.text }}</template>
+                  </template>
+                </span>
               </div>
               <div class="file-meta">
                 <span>{{ formatSize(f.size) }}</span>
+                <span v-if="wordCountOf(f)">{{ wordCountOf(f) }} 词</span>
                 <span v-if="f.imported_by_name">导入人：{{ f.imported_by_name }}</span>
+                <span v-if="importerHit(f)" class="hit-tag">导入人匹配</span>
               </div>
             </div>
 
             <div class="file-actions">
               <button class="mini" @click="previewFile(f)">预览</button>
               <button class="mini primary" @click="downloadFile(f)">下载</button>
-              <button v-if="isAdmin" class="mini" @click="openEdit(f)">移动</button>
-              <button v-if="isAdmin" class="mini danger" @click="openDelete(f)">删除</button>
+              <el-dropdown v-if="isAdmin" trigger="click" @command="(cmd) => onFileCommand(cmd, f)">
+                <button class="mini more-btn" aria-label="更多操作">⋯</button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="move">移动</el-dropdown-item>
+                    <el-dropdown-item command="delete" divided>删除</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
             </div>
           </article>
 
-          <div v-if="!g.files.length" class="empty">暂无文件</div>
+          <div v-if="!g.files.length" class="empty">该目录还没有文件</div>
         </div>
       </section>
 
-      <div v-if="!files.length" class="empty">暂无资料文件</div>
+      <div v-if="!files.length && !keywords.length" class="empty-card">
+        <strong>还没有资料文件</strong>
+        <span>把文件放入 backend/data/files/ 后会出现在「未分类」；也可以先新建目录。</span>
+      </div>
+      <div v-else-if="keywords.length && !resultCount" class="empty-card">
+        <strong>没有匹配「{{ query.trim() }}」的文件</strong>
+        <button class="btn ghost" @click="query = ''">清除搜索</button>
+      </div>
     </div>
 
     <p class="hint">新导入的文件归入所选目录；直接放入 backend/data/files/ 的文件会出现在「未分类」</p>
@@ -216,6 +253,7 @@ const files = ref([])
 const dirs = ref([])
 const sourceCounts = ref({})
 const collapsed = reactive({})
+const query = ref('')
 
 const selectedNames = ref([])
 const batchDirId = ref(0)
@@ -242,6 +280,39 @@ const dirNameInput = ref('')
 const dirError = ref('')
 const savingDir = ref(false)
 
+const keywords = computed(() => {
+  const raw = query.value.trim().toLowerCase()
+  return raw ? raw.split(/\s+/).filter(Boolean) : []
+})
+
+const matchesKeywords = (value) => {
+  if (!keywords.value.length) return false
+  const text = (value || '').toLowerCase()
+  return keywords.value.every((word) => text.includes(word))
+}
+
+const fileMatches = (file) =>
+  !keywords.value.length ||
+  matchesKeywords(file.name) ||
+  matchesKeywords(file.imported_by_name)
+
+const importerHit = (file) =>
+  keywords.value.length > 0 && matchesKeywords(file.imported_by_name)
+
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+const highlightParts = (text) => {
+  if (!keywords.value.length) return [{ text, hit: false }]
+  const pattern = new RegExp(`(${keywords.value.map(escapeRegExp).join('|')})`, 'gi')
+  return text
+    .split(pattern)
+    .filter(Boolean)
+    .map((part) => ({
+      text: part,
+      hit: keywords.value.includes(part.toLowerCase())
+    }))
+}
+
 const groups = computed(() => {
   const byDir = new Map()
   byDir.set(UNCLASSIFIED, {
@@ -257,8 +328,33 @@ const groups = computed(() => {
     const g = byDir.get(f.dir_id || 0) || byDir.get(UNCLASSIFIED)
     g.files.push(f)
   })
-  return Array.from(byDir.values())
+  const all = Array.from(byDir.values())
+  if (!keywords.value.length) {
+    return all.filter((g) => g.id !== UNCLASSIFIED || g.files.length > 0)
+  }
+  return all
+    .map((g) => {
+      const dirMatched = matchesKeywords(g.name)
+      return {
+        ...g,
+        dirMatched,
+        files: dirMatched ? g.files : g.files.filter(fileMatches)
+      }
+    })
+    .filter((g) => g.files.length > 0)
 })
+
+const resultCount = computed(() =>
+  groups.value.reduce((total, g) => total + g.files.length, 0)
+)
+
+const offResultCount = computed(() => {
+  if (!keywords.value.length) return 0
+  const visible = new Set(groups.value.flatMap((g) => g.files.map((f) => f.name)))
+  return selectedNames.value.filter((name) => !visible.has(name)).length
+})
+
+const wordCountOf = (file) => sourceCounts.value[file.name] || 0
 
 const delWordCount = computed(() =>
   delTarget.value ? sourceCounts.value[delTarget.value.name] || 0 : 0
@@ -273,8 +369,10 @@ const formatSize = (bytes) => {
 
 const errorText = (err, fallback) => err?.response?.data?.detail || fallback
 
+const groupOpen = (group) => keywords.value.length > 0 || !collapsed[group.key]
+
 const toggleGroup = (key) => {
-  collapsed[key] = !collapsed[key]
+  if (!keywords.value.length) collapsed[key] = !collapsed[key]
 }
 
 const previewFile = (row) => {
@@ -290,10 +388,16 @@ const downloadFile = (row) => {
   a.remove()
 }
 
+const onFileCommand = (command, file) => {
+  if (command === 'move') openEdit(file)
+  else if (command === 'delete') openDelete(file)
+}
+
 const load = async () => {
   try {
     const { data } = await getFiles()
-    files.value = data
+    const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
+    files.value = [...data].sort((a, b) => collator.compare(a.name, b.name))
     const alive = new Set(data.map(f => f.name))
     selectedNames.value = selectedNames.value.filter(name => alive.has(name))
   } catch {
@@ -538,13 +642,61 @@ onMounted(() => {
   gap: 18px;
 }
 
+.tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: -4px 0 16px;
+}
+
+.file-search {
+  width: 320px;
+}
+
+.tool-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+}
+
+.result-count {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.hit-tag {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+mark {
+  background: var(--accent-soft);
+  color: var(--accent);
+  padding: 0 1px;
+  border-radius: 3px;
+}
+
+.batch-count em {
+  font-style: normal;
+  font-weight: 500;
+  color: var(--muted);
+}
+
 .dir-head {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
   gap: 10px;
-  padding: 0 4px 8px;
-  border-bottom: 1px solid var(--soft);
+  padding: 9px 12px;
+  background: var(--card);
+  border: 1px solid var(--soft);
+  border-radius: 12px;
   margin-bottom: 10px;
 }
 
@@ -621,6 +773,13 @@ onMounted(() => {
   display: flex;
   gap: 12px;
   margin-left: auto;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.dir-head:hover .dir-ops,
+.dir-head:focus-within .dir-ops {
+  opacity: 1;
 }
 
 .lnk {
@@ -650,13 +809,13 @@ onMounted(() => {
 
 .file-card {
   display: grid;
-  grid-template-columns: 22px 46px 1fr auto;
+  grid-template-columns: 36px 1fr auto;
   align-items: center;
   gap: 14px;
   background: var(--card);
   border: 1px solid var(--soft);
   border-radius: 14px;
-  padding: 14px 16px;
+  padding: 12px 14px;
   box-shadow: var(--shadow-soft);
   transition: 0.16s;
 }
@@ -668,7 +827,7 @@ onMounted(() => {
 }
 
 .file-card.with-check {
-  grid-template-columns: 20px 22px 46px 1fr auto;
+  grid-template-columns: 20px 36px 1fr auto;
 }
 
 .file-check {
@@ -678,20 +837,13 @@ onMounted(() => {
   cursor: pointer;
 }
 
-.file-index {
-  font-size: 11.5px;
-  color: var(--muted);
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-
 .file-icon {
-  width: 46px;
-  height: 46px;
-  border-radius: 12px;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 10.5px;
+  font-size: 9.5px;
   font-weight: 800;
   letter-spacing: 0.04em;
   display: flex;
@@ -728,6 +880,13 @@ onMounted(() => {
   justify-content: flex-end;
 }
 
+.more-btn {
+  min-width: 34px;
+  font-size: 15px;
+  line-height: 1;
+  padding-bottom: 4px;
+}
+
 .del-title {
   font-size: 13.5px;
   color: var(--zh);
@@ -756,6 +915,26 @@ onMounted(() => {
   color: var(--muted);
   font-size: 13.5px;
   padding: 28px 0;
+}
+
+.empty-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 38px 20px;
+  border: 1px dashed var(--edge);
+  border-radius: 14px;
+  background: var(--card);
+  color: var(--muted);
+  text-align: center;
+  font-size: 12.5px;
+  line-height: 1.8;
+}
+
+.empty-card strong {
+  font-size: 14px;
+  color: var(--ink);
 }
 
 .hint {
@@ -796,7 +975,7 @@ onMounted(() => {
   }
 
   .file-card {
-    grid-template-columns: 46px 1fr;
+    grid-template-columns: 36px 1fr;
     grid-template-areas:
       'icon info'
       'actions actions';
@@ -804,7 +983,7 @@ onMounted(() => {
   }
 
   .file-card.with-check {
-    grid-template-columns: 20px 46px 1fr;
+    grid-template-columns: 20px 36px 1fr;
     grid-template-areas:
       'check icon info'
       'actions actions actions';
@@ -819,8 +998,24 @@ onMounted(() => {
     flex: 1 1 auto;
   }
 
-  .file-index {
-    display: none;
+  .tools {
+    align-items: stretch;
+  }
+
+  .file-search {
+    width: 100%;
+  }
+
+  .tool-meta {
+    margin-left: 0;
+  }
+
+  .dir-head {
+    flex-wrap: wrap;
+  }
+
+  .dir-ops {
+    opacity: 1;
   }
 
   .file-icon {
