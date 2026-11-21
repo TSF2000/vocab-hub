@@ -106,17 +106,3 @@ def log_audit(
     )
     if commit:
         db.commit()
-
-
-def mask_ip(ip: str) -> str:
-    """Mask an IP for display; IPv4 keeps /24, IPv6 keeps /48."""
-    value = (ip or "").strip()
-    if not value:
-        return ""
-    if ":" in value:
-        parts = value.split(":")
-        return ":".join(parts[:3]) + "::*"
-    parts = value.split(".")
-    if len(parts) == 4:
-        return ".".join(parts[:3] + ["*"])
-    return "*"

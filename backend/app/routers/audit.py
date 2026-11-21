@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from ..database import get_db
 from ..deps import require_admin, require_staff
 from ..models import AccessLog, AuditLog, LoginLog, StudentProfile, User
-from ..services.audit import log_audit, mask_ip
+from ..services.audit import log_audit
 from ..timeutil import now
 
 router = APIRouter(tags=["audit"])
@@ -26,11 +26,6 @@ router = APIRouter(tags=["audit"])
 _MAX_LIMIT = 200
 _DEFAULT_LIMIT = 50
 _MAX_SPAN = timedelta(days=90)
-_MASK_AFTER = timedelta(days=90)
-
-
-def _mask_cutoff() -> str:
-    return (now().replace(tzinfo=None) - _MASK_AFTER).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _bounds(date_from: str | None, date_to: str | None) -> tuple[str, str]:
@@ -85,20 +80,14 @@ def _parse_detail(raw: str) -> dict:
         return {}
 
 
-def _display_ip(row_ip: str, created_at: str, is_admin: bool) -> str:
-    if not is_admin:
-        return mask_ip(row_ip)
-    return row_ip if created_at >= _mask_cutoff() else mask_ip(row_ip)
-
-
-def _login_out(row: LoginLog, is_admin: bool) -> dict:
+def _login_out(row: LoginLog) -> dict:
     return {
         "id": row.id,
         "user_id": row.user_id,
         "username_attempt": row.username_attempt,
         "success": bool(row.success),
         "failure_reason": row.failure_reason or "",
-        "ip": _display_ip(row.ip, row.created_at, is_admin),
+        "ip": row.ip,
         "user_agent": row.user_agent or "",
         "device_type": row.device_type or "unknown",
         "request_id": row.request_id or "",
@@ -106,7 +95,7 @@ def _login_out(row: LoginLog, is_admin: bool) -> dict:
     }
 
 
-def _audit_out(row: AuditLog, is_admin: bool, actor_name: str = "") -> dict:
+def _audit_out(row: AuditLog, actor_name: str = "") -> dict:
     return {
         "id": row.id,
         "actor_id": row.actor_id,
@@ -117,7 +106,7 @@ def _audit_out(row: AuditLog, is_admin: bool, actor_name: str = "") -> dict:
         "target_id": row.target_id,
         "target_user_id": row.target_user_id,
         "detail": _parse_detail(row.detail),
-        "ip": _display_ip(row.ip, row.created_at, is_admin),
+        "ip": row.ip,
         "user_agent": row.user_agent or "",
         "request_id": row.request_id or "",
         "created_at": row.created_at,
@@ -219,7 +208,7 @@ def admin_login_logs(
     has_more = len(rows) > limit
     rows = rows[:limit]
     return {
-        "items": [_login_out(row, True) for row in rows],
+        "items": [_login_out(row) for row in rows],
         "next_cursor": _next_cursor(rows[-1]) if has_more and rows else "",
         "limit": limit,
     }
@@ -252,7 +241,7 @@ def admin_audit_logs(
     names = _actor_names(db, rows)
     return {
         "items": [
-            _audit_out(row, True, names.get(row.actor_id, "")) for row in rows
+            _audit_out(row, names.get(row.actor_id, "")) for row in rows
         ],
         "next_cursor": _next_cursor(rows[-1]) if has_more and rows else "",
         "limit": limit,
@@ -294,10 +283,9 @@ def teacher_audit_logs(
         teacher=query_teacher,
     )
     names = _actor_names(db, rows)
-    is_admin = staff.role == "admin"
     return {
         "items": [
-            _audit_out(row, is_admin, names.get(row.actor_id, "")) for row in rows
+            _audit_out(row, names.get(row.actor_id, "")) for row in rows
         ],
         "next_cursor": _next_cursor(rows[-1]) if has_more and rows else "",
         "limit": limit,
@@ -357,7 +345,7 @@ def export_audit_logs(
                 row.target_type or "",
                 row.target_id or "",
                 row.target_user_id or "",
-                _display_ip(row.ip, row.created_at, True),
+                row.ip,
                 json.dumps(_parse_detail(row.detail), ensure_ascii=False),
             ]
         )

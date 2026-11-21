@@ -21,7 +21,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from .. import config
 from ..database import SessionLocal
 from ..models import AccessLog
-from ..services.audit import client_ip, mask_ip, request_id
+from ..services.audit import client_ip, request_id
 from ..services.auth import COOKIE_NAME
 from ..timeutil import now, now_str
 
@@ -261,7 +261,7 @@ def record_request(request, status_code: int, duration_ms: int) -> None:
             "duration_sum": max(0, int(duration_ms or 0)),
             "first_at": stamp,
             "last_at": stamp,
-            "ip": mask_ip(ip)[:45],
+            "ip": ip[:45],
             "user_agent": ua,
             "device_type": _device_type(ua),
             "is_bot": 1 if _is_bot(ua) else 0,
