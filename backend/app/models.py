@@ -472,3 +472,56 @@ class AppSetting(Base):
     updated_by = Column(Integer, nullable=False, default=0)
     updated_at = Column(String(32), default="")
 
+
+class DailyReviewPlan(Base):
+    """One rule/model generated review plan per student per day."""
+
+    __tablename__ = "daily_review_plans"
+    __table_args__ = (
+        UniqueConstraint("student_id", "plan_date", name="uq_daily_plan_student_date"),
+        Index("ix_daily_plans_date_status", "plan_date", "status"),
+        _MYSQL,
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    student_id = Column(Integer, nullable=False, index=True)
+    plan_date = Column(String(10), nullable=False)
+    status = Column(String(16), nullable=False, default="ready")  # ready | in_progress | completed | empty
+    mode = Column(String(8), nullable=False, default="rule")  # model | rule
+    degraded = Column(Integer, nullable=False, default=0)
+    degrade_reason = Column(String(64), default="")
+    model_base_url = Column(String(200), default="")
+    model_name = Column(String(128), default="")
+    prompt_version = Column(String(16), default="")
+    candidate_count = Column(Integer, default=0)
+    item_count = Column(Integer, default=0)
+    latency_ms = Column(Integer, default=0)
+    practice_session_id = Column(Integer, nullable=True)
+    generated_at = Column(String(32), default="")
+    started_at = Column(String(32), default="")
+    completed_at = Column(String(32), default="")
+    created_at = Column(String(32), default="")
+    updated_at = Column(String(32), default="")
+
+
+class DailyReviewPlanItem(Base):
+    """Immutable words, reasons and signal snapshot for one daily plan."""
+
+    __tablename__ = "daily_review_plan_items"
+    __table_args__ = (
+        UniqueConstraint("plan_id", "word_id", name="uq_daily_plan_item_word"),
+        Index("ix_daily_plan_items_plan_seq", "plan_id", "seq"),
+        _MYSQL,
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    plan_id = Column(Integer, nullable=False, index=True)
+    word_id = Column(Integer, nullable=False, index=True)
+    seq = Column(Integer, nullable=False, default=0)
+    reason = Column(String(80), default="")
+    rule_score = Column(Integer, default=0)
+    wrong_count = Column(Integer, default=0)
+    due_at = Column(String(32), default="")
+    last_wrong_at = Column(String(32), default="")
+    selected_by = Column(String(8), default="rule")  # model | rule
+

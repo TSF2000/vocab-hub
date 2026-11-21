@@ -40,6 +40,12 @@ export const createAdminUser = (data) => api.post('/admin/users', data)
 
 export const deleteAdminUser = (id) => api.delete(`/admin/users/${id}`)
 
+// Daily review plan
+export const getDailyPlan = () => api.get('/student/daily-plan')
+
+export const getStudentDailyPlan = (id, params) =>
+  api.get(`/teacher/students/${id}/daily-plan`, { params })
+
 // Teacher: students and assignments
 export const getTeacherStudents = () => api.get('/teacher/students')
 

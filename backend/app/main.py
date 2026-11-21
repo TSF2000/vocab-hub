@@ -27,6 +27,7 @@ from .routers import (
     assignments,
     lessons,
     audit,
+    daily_plan,
     dict as dict_router,
     settings as settings_router,
 )
@@ -103,6 +104,7 @@ app.include_router(teacher.router)
 app.include_router(assignments.router)
 app.include_router(lessons.router)
 app.include_router(audit.router)
+app.include_router(daily_plan.router)
 app.include_router(settings_router.router)
 app.include_router(practice.router)
 app.include_router(stats.router)

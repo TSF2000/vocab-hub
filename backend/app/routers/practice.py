@@ -13,6 +13,7 @@ from ..deps import require_user
 from ..models import (
     Assignment,
     AssignmentItem,
+    DailyReviewPlan,
     Lesson,
     PracticeQuestion,
     PracticeSession,
@@ -21,7 +22,9 @@ from ..models import (
 from ..schemas import PracticeAdvanceIn, PracticeAnswerIn, PracticeStartIn
 from ..services.audit import log_audit
 from ..services.auth import now_str
+from ..services import daily_plan
 from ..services.quiz_service import generate_questions
+from ..timeutil import today_str
 
 
 router = APIRouter(prefix="/api/practice", tags=["practice"])
@@ -206,7 +209,23 @@ def start_session(
         raise HTTPException(status_code=400, detail="无效的练习模式")
 
     assignment = None
+    plan = None
     lesson_id = payload.lesson_id
+    if payload.daily_plan_id:
+        if payload.assignment_id or payload.lesson_id:
+            raise HTTPException(status_code=400, detail="每日计划不能与作业或课时同时开始")
+        plan = db.get(DailyReviewPlan, payload.daily_plan_id)
+        if not plan or plan.student_id != user.id:
+            raise HTTPException(status_code=404, detail="复习计划不存在")
+        if plan.plan_date != today_str():
+            raise HTTPException(status_code=400, detail="只能开始今天的复习计划")
+        word_ids = daily_plan.plan_word_ids(db, plan)
+        if not word_ids:
+            raise HTTPException(status_code=400, detail="今天的复习计划没有可用单词")
+        # 计划固定 en2zh 且一词一题：mix 会生成双语两题，count=0 会翻倍
+        payload.word_ids = word_ids
+        payload.count = len(word_ids)
+        payload.mode = "en2zh"
     if payload.assignment_id:
         assignment = (
             db.query(Assignment)
@@ -297,6 +316,13 @@ def start_session(
     if assignment:
         assignment.status = "in_progress"
         assignment.updated_at = stamp
+    if plan:
+        plan.practice_session_id = session.id
+        plan.updated_at = stamp
+        if not plan.started_at:
+            plan.started_at = stamp
+        if plan.status != "completed":
+            plan.status = "in_progress"
 
     for position, question in enumerate(questions):
         db.add(

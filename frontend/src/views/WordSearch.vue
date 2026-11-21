@@ -7,6 +7,48 @@
     </header>
 
     <section v-if="isLoggedIn" class="overview">
+      <div v-if="isStudent && dailyPlan" class="daily-plan">
+        <div class="dp-head">
+          <div>
+            <div class="dp-title">今日复习</div>
+            <div class="dp-sub">
+              {{ planLoading ? '正在准备…' : (planItems.length ? `${planItems.length} 个词` : '今天没有到期的错词') }}
+            </div>
+          </div>
+          <span v-if="dailyPlan && planItems.length" class="dp-badge" :class="dailyPlan.mode">
+            {{ dailyPlan.mode === 'model' ? '模型推荐' : '规则复习' }}
+          </span>
+        </div>
+        <div v-if="planLoading" class="dp-loading">正在为你准备今天的复习…</div>
+        <template v-else-if="dailyPlan && planItems.length">
+          <div class="dp-words">
+            <button
+              v-for="item in visiblePlanItems"
+              :key="item.word_id"
+              class="dp-word"
+              :title="item.reason"
+              @click="router.push({ name: 'dict', query: { q: item.word } })"
+            >{{ item.word }}</button>
+            <button
+              v-if="planItems.length > 5"
+              class="dp-word dp-more"
+              @click="planExpanded = !planExpanded"
+            >{{ planExpanded ? '收起' : `+${planItems.length - 5}` }}</button>
+          </div>
+          <ul v-if="planExpanded" class="dp-reasons">
+            <li v-for="item in planItems" :key="item.word_id">
+              <b>{{ item.word }}</b><span>{{ item.reason }}</span>
+            </li>
+          </ul>
+          <button class="btn primary dp-action" @click="startDailyPlan">
+            {{ dailyPlan.status === 'completed' ? '再练一次（已完成）' : '开始今日复习' }}
+          </button>
+        </template>
+        <template v-else>
+          <div class="dp-empty">今天没有需要复习的词，去自由练习吧。</div>
+          <button class="btn ghost dp-action" @click="router.push('/quiz')">去练习</button>
+        </template>
+      </div>
       <div class="overview-stats">
         <div class="ov-item">
           <b>{{ stats.today_answered }}</b>
@@ -297,8 +339,8 @@
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
-import { searchWords, getWordAudio, getCnAudio, getMarks, addMark, removeMark, getMarkCounts, getStatsOverview, clearExample, updateWord, regenerateExample } from '../api'
-import { isLoggedIn, isAdmin } from '../composables/auth'
+import { searchWords, getWordAudio, getCnAudio, getMarks, addMark, removeMark, getMarkCounts, getStatsOverview, clearExample, updateWord, regenerateExample, getDailyPlan } from '../api'
+import { isLoggedIn, isAdmin, authState } from '../composables/auth'
 import WordRootsCard from '../components/WordRootsCard.vue'
 import {
   sourceOptions,
@@ -334,6 +376,41 @@ const stats = ref({ today_answered: 0, today_accuracy: 0, due: 0, streak_days: 0
 const accuracyPercent = computed(() => (
   stats.value.today_answered ? Math.round(stats.value.today_accuracy * 100) : 0
 ))
+const isStudent = computed(() => authState.user?.role === 'student')
+const dailyPlan = ref(null)
+const planItems = ref([])
+const planLoading = ref(false)
+const planExpanded = ref(false)
+const visiblePlanItems = computed(() => (
+  planExpanded.value ? planItems.value : planItems.value.slice(0, 5)
+))
+
+const loadDailyPlan = async () => {
+  if (!isStudent.value) return
+  planLoading.value = true
+  try {
+    const { data } = await getDailyPlan()
+    dailyPlan.value = data.plan || null
+    planItems.value = data.items || []
+  } catch {
+    dailyPlan.value = null
+    planItems.value = []
+  } finally {
+    planLoading.value = false
+  }
+}
+
+const startDailyPlan = () => {
+  if (!dailyPlan.value) {
+    router.push('/quiz')
+    return
+  }
+  router.push({ path: '/quiz', query: { plan: dailyPlan.value.id } })
+}
+
+watch(isStudent, (value) => {
+  if (value) loadDailyPlan()
+}, { immediate: true })
 const hideFamiliar = ref(
   isLoggedIn.value && localStorage.getItem('vocab:hide-familiar') === 'true'
 )
@@ -877,6 +954,7 @@ onBeforeUnmount(() => {
 .overview {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 14px;
   margin: 16px 0 4px;
   padding: 12px 16px;
@@ -884,6 +962,107 @@ onBeforeUnmount(() => {
   border: 1px solid var(--edge);
   border-radius: 14px;
   box-shadow: var(--shadow);
+}
+
+.daily-plan {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--soft);
+  border-radius: 12px;
+  background: linear-gradient(135deg, var(--accent-soft), transparent 70%);
+}
+
+.dp-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dp-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.dp-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.dp-badge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.dp-badge.model {
+  background: rgba(46, 160, 67, 0.12);
+  color: #2ea043;
+}
+
+.dp-loading,
+.dp-empty {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.dp-words {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.dp-word {
+  padding: 3px 10px;
+  border: 1px solid var(--soft);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.dp-word:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.dp-more {
+  color: var(--muted);
+}
+
+.dp-reasons {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+
+.dp-reasons li {
+  display: flex;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.dp-reasons b {
+  color: var(--ink);
+}
+
+.dp-action {
+  margin-top: 10px;
+  height: 32px;
+  padding: 0 14px;
+  font-size: 12px;
 }
 
 .overview-stats {

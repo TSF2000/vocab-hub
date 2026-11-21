@@ -44,8 +44,9 @@
           </template>
         </el-table-column>
         <el-table-column label="待复习" width="80" prop="due" />
-        <el-table-column label="操作" width="260" fixed="right">
+        <el-table-column label="操作" width="330" fixed="right">
           <template #default="{ row }">
+            <button class="mini" @click="openDetail(row)">详情</button>
             <button class="mini primary" @click="openAssign(row)">布置作业</button>
             <button class="mini" @click="resetPassword(row)">重置密码</button>
             <el-dropdown trigger="click" @command="(status) => changeStatus(row, status)">
@@ -97,6 +98,42 @@
         <el-table-column label="布置时间" min-width="150" prop="assigned_at" />
       </el-table>
     </section>
+
+    <el-dialog v-model="detailDialog" :title="`学生详情 · ${detailStudent?.display_name || detailStudent?.username || ''}`" width="640px">
+      <div v-if="detailLoading" class="empty">加载中…</div>
+      <template v-else>
+        <div v-if="detailOverview" class="detail-stats">
+          <div><b>{{ detailOverview.today_answered }}</b><span>今日已答</span></div>
+          <div><b>{{ Math.round((detailOverview.today_accuracy || 0) * 100) }}%</b><span>今日正确率</span></div>
+          <div><b>{{ detailOverview.due }}</b><span>待复习</span></div>
+          <div><b>{{ detailOverview.open_assignments }}</b><span>未完成作业</span></div>
+        </div>
+        <div v-if="detailPlan" class="detail-plan">
+          <div class="detail-plan-head">
+            <div>
+              <div class="name">今日复习计划</div>
+              <div class="sub">
+                {{ detailPlanItems.length ? `${detailPlanItems.length} 个词` : '今天没有需要复习的词' }}
+                <span v-if="detailPlan"> · {{ detailPlan.plan_date }}</span>
+              </div>
+            </div>
+            <span v-if="detailPlan && detailPlanItems.length" class="status" :class="detailPlan.mode === 'model' ? 'completed' : 'suspended'">
+              {{ detailPlan.mode === 'model' ? '模型推荐' : '规则复习' }}
+            </span>
+          </div>
+          <div v-if="detailPlan && detailPlan.degraded" class="detail-warn">
+            模型不可用或返回不合格，已按规则选词（{{ detailPlan.degrade_reason || 'unknown' }}）
+          </div>
+          <ul v-if="detailPlanItems.length" class="detail-words">
+            <li v-for="item in detailPlanItems" :key="item.word_id">
+              <b>{{ item.word }}</b>
+              <span>{{ item.reason }}</span>
+            </li>
+          </ul>
+          <div v-else class="empty detail-empty">学生今天还没有生成复习计划，或没有可复习的错词。</div>
+        </div>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="createDialog" title="新建学生" width="440px">
       <el-form label-position="top" @submit.prevent>
@@ -199,7 +236,9 @@ import {
   updateStudentStatus,
   getWordLists,
   createAssignment,
-  getTeacherAssignments
+  getTeacherAssignments,
+  getStudentOverview,
+  getStudentDailyPlan
 } from '../api'
 
 const students = ref([])
@@ -214,6 +253,12 @@ const bulkDialog = ref(false)
 const assignDialog = ref(false)
 const bulkText = ref('')
 const bulkResult = ref(null)
+const detailDialog = ref(false)
+const detailLoading = ref(false)
+const detailStudent = ref(null)
+const detailOverview = ref(null)
+const detailPlan = ref(null)
+const detailPlanItems = ref([])
 
 const emptyCreate = () => ({
   username: '',
@@ -368,6 +413,33 @@ const changeStatus = async (row, status) => {
   }
 }
 
+const openDetail = async (row) => {
+  detailDialog.value = true
+  detailStudent.value = row
+  detailLoading.value = true
+  detailOverview.value = null
+  detailPlan.value = null
+  detailPlanItems.value = []
+  try {
+    // 计划接口在旧后端上可能尚不存在，失败时只隐藏计划区，不影响详情其他内容
+    const [overview, plan] = await Promise.allSettled([
+      getStudentOverview(row.id),
+      getStudentDailyPlan(row.id)
+    ])
+    if (overview.status === 'fulfilled') {
+      detailOverview.value = overview.value.data
+    } else {
+      ElMessage.error(overview.reason?.response?.data?.detail || '加载学生详情失败')
+    }
+    if (plan.status === 'fulfilled') {
+      detailPlan.value = plan.value.data.plan || null
+      detailPlanItems.value = plan.value.data.items || []
+    }
+  } finally {
+    detailLoading.value = false
+  }
+}
+
 const openAssign = async (row) => {
   assignForm.value = {
     studentId: row.id,
@@ -496,6 +568,80 @@ h2 {
   margin-top: 2px;
   color: var(--muted);
   font-size: 11.5px;
+}
+
+.detail-stats {
+  display: flex;
+  gap: 28px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  background: var(--hover);
+  border-radius: 12px;
+}
+
+.detail-stats div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.detail-stats b {
+  font-size: 18px;
+  color: var(--ink);
+}
+
+.detail-stats span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.detail-plan {
+  padding: 14px;
+  border: 1px solid var(--soft);
+  border-radius: 12px;
+}
+
+.detail-plan-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.detail-warn {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(255, 159, 10, 0.1);
+  color: #b26a00;
+  font-size: 11.5px;
+}
+
+.detail-words {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.detail-words li {
+  display: flex;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.detail-words b {
+  min-width: 90px;
+  color: var(--ink);
+}
+
+.detail-words span {
+  color: var(--muted);
+}
+
+.detail-empty {
+  padding: 18px 0;
 }
 
 .status {

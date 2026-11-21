@@ -496,6 +496,7 @@ class PracticeStartIn(BaseModel):
     word_ids: list[int] = []
     assignment_id: Optional[int] = None
     lesson_id: Optional[int] = None
+    daily_plan_id: Optional[int] = None
     force: bool = False
 
 

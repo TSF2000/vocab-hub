@@ -752,6 +752,36 @@ const startAssignment = async (assignmentId) => {
   }
 }
 
+const startDailyPlan = async (planId, force = false) => {
+  loading.value = true
+  try {
+    const payload = { mode: 'en2zh', count: 0, daily_plan_id: planId, force }
+    let response
+    try {
+      response = await startPracticeSession(payload)
+    } catch (error) {
+      if (error?.response?.status === 409) {
+        await ElMessageBox.confirm(
+          '已有未完成的练习。开始今日复习会结束当前练习（旧练习保留在历史中），是否继续？',
+          '存在未完成练习',
+          { confirmButtonText: '开始复习', cancelButtonText: '取消', type: 'warning' }
+        )
+        response = await startPracticeSession({ ...payload, force: true })
+      } else {
+        throw error
+      }
+    }
+    activePayload.value = response.data
+    applyPayload(response.data)
+  } catch (error) {
+    if (error !== 'cancel') {
+      ElMessage.error(errorText(error, '开始今日复习失败'))
+    }
+  } finally {
+    loading.value = false
+  }
+}
+
 const startDueReview = async () => {
   loading.value = true
   try {
@@ -860,6 +890,25 @@ onMounted(async () => {
       resumeActive()
     } else {
       startDueReview()
+    }
+    return
+  }
+  const planId = Number(router.currentRoute.value.query.plan || 0)
+  if (planId) {
+    router.replace({ path: '/quiz' })
+    if (activeSession.value) {
+      try {
+        await ElMessageBox.confirm(
+          '你有未完成的练习。开始今日复习会结束当前练习（旧练习保留在历史中），是否继续？',
+          '存在未完成练习',
+          { confirmButtonText: '开始今日复习', cancelButtonText: '继续上次练习', type: 'warning' }
+        )
+        startDailyPlan(planId, true)
+      } catch {
+        resumeActive()
+      }
+    } else {
+      startDailyPlan(planId)
     }
   }
 })

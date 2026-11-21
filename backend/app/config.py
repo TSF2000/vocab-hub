@@ -53,6 +53,14 @@ LOCAL_LLM_LOCK = os.environ.get("VOCAB_LOCAL_LLM_LOCK", "").strip().lower() in (
 )
 LOCAL_LLM_TIMEOUT = int(os.environ.get("VOCAB_LOCAL_LLM_TIMEOUT", "180"))
 LOCAL_LLM_MAX_WORKERS = 2
+# 每日复习计划：模型只尝试一次，超时后立即规则降级。
+# 环境变量非法时不能让应用启动失败，回落到默认值。
+try:
+    DAILY_PLAN_TIMEOUT = int(os.environ.get("VOCAB_DAILY_PLAN_TIMEOUT", "20"))
+except ValueError:
+    DAILY_PLAN_TIMEOUT = 20
+if DAILY_PLAN_TIMEOUT <= 0:
+    DAILY_PLAN_TIMEOUT = 20
 
 # Server
 HOST = "0.0.0.0"
