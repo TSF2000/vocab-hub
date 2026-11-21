@@ -66,3 +66,16 @@ CORS_ORIGINS = [
     "http://localhost:5173",
     "http://127.0.0.1:5173",
 ]
+
+# Guest access log (public page/API traffic, anonymous visitors only)
+ACCESS_LOG_ENABLED = os.environ.get("VOCAB_ACCESS_LOG_ENABLED", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
+ACCESS_LOG_SALT = os.environ.get("VOCAB_ACCESS_LOG_SALT", "").strip()
+ACCESS_LOG_RETENTION_DAYS = int(os.environ.get("VOCAB_ACCESS_LOG_RETENTION_DAYS", "90"))
+ACCESS_LOG_QUEUE_SIZE = int(os.environ.get("VOCAB_ACCESS_LOG_QUEUE_SIZE", "5000"))
+ACCESS_LOG_BATCH_SIZE = int(os.environ.get("VOCAB_ACCESS_LOG_BATCH_SIZE", "200"))
+ACCESS_LOG_FLUSH_SECONDS = float(os.environ.get("VOCAB_ACCESS_LOG_FLUSH_SECONDS", "2"))

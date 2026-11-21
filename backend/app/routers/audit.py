@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..deps import require_admin, require_staff
-from ..models import AuditLog, LoginLog, StudentProfile, User
+from ..models import AccessLog, AuditLog, LoginLog, StudentProfile, User
 from ..services.audit import log_audit, mask_ip
 from ..timeutil import now
 
@@ -377,3 +377,124 @@ def audit_actions(
 ):
     rows = db.query(AuditLog.action, func.count(AuditLog.id)).group_by(AuditLog.action).all()
     return {"items": [{"action": row[0], "count": int(row[1] or 0)} for row in rows]}
+
+
+def _access_bounds(date_from: str | None, date_to: str | None) -> tuple[str, str]:
+    """Return inclusive stat_date bounds (YYYY-MM-DD) capped at 90 days."""
+    try:
+        end = (
+            datetime.strptime(date_to, "%Y-%m-%d").date()
+            if date_to
+            else now().date()
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="结束日期格式应为 YYYY-MM-DD") from exc
+    try:
+        start = (
+            datetime.strptime(date_from, "%Y-%m-%d").date()
+            if date_from
+            else end - timedelta(days=6)
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="开始日期格式应为 YYYY-MM-DD") from exc
+    if start > end:
+        raise HTTPException(status_code=400, detail="开始日期不能晚于结束日期")
+    if (end - start).days > 90:
+        raise HTTPException(status_code=400, detail="查询范围不能超过 90 天")
+    return start.isoformat(), end.isoformat()
+
+
+def _access_cursor_filter(cursor: str | None):
+    if not cursor:
+        return None
+    stamp, _, row_id = cursor.rpartition("|")
+    if not stamp or not row_id.isdigit():
+        raise HTTPException(status_code=400, detail="无效的分页游标")
+    return or_(
+        AccessLog.last_at < stamp,
+        and_(AccessLog.last_at == stamp, AccessLog.id < int(row_id)),
+    )
+
+
+def _access_out(row: AccessLog) -> dict:
+    hits = row.hit_count or 0
+    return {
+        "id": row.id,
+        "stat_date": row.stat_date,
+        "visitor_key": row.visitor_key or "",
+        "route_key": row.route_key,
+        "method": row.method or "GET",
+        "path": row.path or "",
+        "referer_host": row.referer_host or "",
+        "status_code": row.status_code,
+        "hit_count": hits,
+        "avg_duration_ms": round((row.duration_sum or 0) / hits) if hits else 0,
+        "first_at": row.first_at or "",
+        "last_at": row.last_at or "",
+        "ip": row.ip or "",
+        "device_type": row.device_type or "unknown",
+        "is_bot": bool(row.is_bot),
+        "last_request_id": row.last_request_id or "",
+    }
+
+
+@router.get("/api/admin/access-logs")
+def admin_access_logs(
+    route: str | None = None,
+    status: int | None = None,
+    device: str | None = None,
+    include_bots: bool = False,
+    date_from: str | None = Query(default=None, alias="from"),
+    date_to: str | None = Query(default=None, alias="to"),
+    cursor: str | None = None,
+    limit: int = _DEFAULT_LIMIT,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
+    start, end = _access_bounds(date_from, date_to)
+    limit = _limit(limit)
+    query = db.query(AccessLog).filter(
+        AccessLog.stat_date >= start,
+        AccessLog.stat_date <= end,
+    )
+    if route:
+        query = query.filter(AccessLog.route_key == route)
+    if status:
+        query = query.filter(AccessLog.status_code == status)
+    if device:
+        query = query.filter(AccessLog.device_type == device)
+    if not include_bots:
+        query = query.filter(AccessLog.is_bot == 0)
+    cursor_condition = _access_cursor_filter(cursor)
+    if cursor_condition is not None:
+        query = query.filter(cursor_condition)
+    rows = (
+        query.order_by(AccessLog.last_at.desc(), AccessLog.id.desc())
+        .limit(limit + 1)
+        .all()
+    )
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    return {
+        "items": [_access_out(row) for row in rows],
+        "next_cursor": (
+            f"{rows[-1].last_at}|{rows[-1].id}" if has_more and rows else ""
+        ),
+        "limit": limit,
+    }
+
+
+@router.get("/api/admin/access-logs/routes")
+def admin_access_routes(
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
+    cutoff = (now().date() - timedelta(days=89)).isoformat()
+    rows = (
+        db.query(AccessLog.route_key)
+        .filter(AccessLog.stat_date >= cutoff)
+        .distinct()
+        .order_by(AccessLog.route_key)
+        .all()
+    )
+    return {"items": [row[0] for row in rows if row[0]]}

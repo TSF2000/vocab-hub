@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """FastAPI application entry point."""
 import os
+import time
 import uuid
 
 from fastapi import FastAPI
@@ -10,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
 from . import config
+from .services import access_log
 from .routers import (
     words,
     lists,
@@ -66,6 +68,19 @@ async def cache_headers(request, call_next):
         response.headers["Cache-Control"] = "no-cache"
     return response
 
+
+# Registered last so it wraps every other middleware and can time the request.
+@app.middleware("http")
+async def guest_access_log(request, call_next):
+    started = time.perf_counter()
+    response = await call_next(request)
+    access_log.record_request(
+        request,
+        response.status_code,
+        int((time.perf_counter() - started) * 1000),
+    )
+    return response
+
 @app.on_event("startup")
 def _warn_missing_dict() -> None:
     from . import dict_db
@@ -75,6 +90,11 @@ def _warn_missing_dict() -> None:
             "[dict] 未找到本地词典库 backend/data/dict.db，单词补全与词典查询将为空。\n"
             "[dict] 请执行：python scripts/build_dict.py --if-missing"
         )
+
+
+@app.on_event("shutdown")
+def _flush_access_log() -> None:
+    access_log.shutdown()
 
 
 app.include_router(auth.router)

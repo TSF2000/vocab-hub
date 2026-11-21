@@ -2,7 +2,16 @@
 """SQLAlchemy models."""
 import json
 
-from sqlalchemy import Column, DateTime, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Column,
+    DateTime,
+    Index,
+    Integer,
+    SmallInteger,
+    String,
+    Text,
+    UniqueConstraint,
+)
 
 from .database import Base
 from .timeutil import now
@@ -347,6 +356,50 @@ class AuditLog(Base):
     ip = Column(String(45), default="")
     user_agent = Column(String(255), default="")
     request_id = Column(String(36), default="")
+    created_at = Column(String(32), default="")
+
+
+class AccessLog(Base):
+    """Aggregated guest traffic for public pages and public read APIs.
+
+    One row per (day, visitor, route, status). The visitor key is a per-day
+    salted hash and the IP is masked before insert, so this table never holds
+    a raw address. Logged out of the request path by a background writer.
+    """
+
+    __tablename__ = "access_logs"
+    __table_args__ = (
+        UniqueConstraint(
+            "stat_date",
+            "visitor_key",
+            "route_key",
+            "status_code",
+            name="uq_access_logs_hit",
+        ),
+        Index("ix_access_logs_date_route", "stat_date", "route_key"),
+        Index("ix_access_logs_date_status", "stat_date", "status_code"),
+        Index("ix_access_logs_visitor_date", "visitor_key", "stat_date"),
+        _MYSQL,
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    stat_date = Column(String(10), nullable=False)
+    visitor_key = Column(String(32), nullable=False, default="")
+    user_id = Column(Integer, nullable=True)
+    route_key = Column(String(64), nullable=False, default="")
+    method = Column(String(8), default="GET")
+    path = Column(String(255), default="")
+    referer_host = Column(String(128), default="")
+    status_code = Column(SmallInteger, nullable=False, default=200)
+    hit_count = Column(Integer, nullable=False, default=1)
+    duration_sum = Column(Integer, nullable=False, default=0)
+    first_at = Column(String(32), default="")
+    last_at = Column(String(32), default="")
+    ip = Column(String(45), default="")
+    user_agent = Column(String(255), default="")
+    device_type = Column(String(16), default="unknown")
+    is_bot = Column(Integer, nullable=False, default=0)
+    last_request_id = Column(String(36), default="")
     created_at = Column(String(32), default="")
 
 

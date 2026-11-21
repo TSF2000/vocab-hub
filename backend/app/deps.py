@@ -2,7 +2,7 @@
 """Authentication dependencies shared by routers."""
 from typing import Optional
 
-from fastapi import Cookie, Depends, HTTPException
+from fastapi import Cookie, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from .database import get_db
@@ -11,10 +11,12 @@ from .services.auth import COOKIE_NAME, hash_token, now_str
 
 
 def get_optional_user(
+    request: Request,
     vocab_session: Optional[str] = Cookie(default=None, alias=COOKIE_NAME),
     db: Session = Depends(get_db),
 ) -> Optional[User]:
     if not vocab_session:
+        request.state.is_guest = True
         return None
     row = (
         db.query(AuthToken)
@@ -26,8 +28,9 @@ def get_optional_user(
         .first()
     )
     if not row:
+        request.state.is_guest = True
         return None
-    return (
+    user = (
         db.query(User)
         .filter(
             User.id == row.user_id,
@@ -36,6 +39,9 @@ def get_optional_user(
         )
         .first()
     )
+    if not user:
+        request.state.is_guest = True
+    return user
 
 
 def require_user_pending(user: Optional[User] = Depends(get_optional_user)) -> User:
