@@ -244,8 +244,17 @@ def start_session(
         )
         if not items:
             raise HTTPException(status_code=400, detail="该作业没有单词")
+        if assignment.start_at and now_str() < assignment.start_at:
+            raise HTTPException(status_code=400, detail="作业尚未开始")
         payload.word_ids = [item.word_id for item in items]
-        payload.count = len(items)
+        # 作业形式由老师布置时确定，混合模式每个单词两题
+        payload.mode = (
+            assignment.mode if assignment.mode in ("mix", "en2zh", "zh2en") else "mix"
+        )
+        payload.count = len(items) * (2 if payload.mode == "mix" else 1)
+        payload.exclude_familiar = False
+        payload.only_wrong = False
+        payload.wrong_due = False
         # 作业上的课时归属是权威值，客户端传入不一致直接拒绝
         if assignment.lesson_id:
             if lesson_id and lesson_id != assignment.lesson_id:

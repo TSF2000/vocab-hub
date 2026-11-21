@@ -143,11 +143,16 @@ class StudentProfile(Base):
     user_id = Column(Integer, primary_key=True)
     teacher_id = Column(Integer, nullable=False, index=True)
     display_name = Column(String(64), default="")
-    stage = Column(String(16), default="")
-    grade = Column(String(16), default="")
-    target_exam = Column(String(64), default="")
-    target_date = Column(String(32), default="")
-    textbook = Column(String(128), default="")
+    stage_grade = Column(String(64), default="")  # 单一「阶段/年级」字段
+    stage = Column(String(16), default="")  # 历史字段，只读保留
+    grade = Column(String(16), default="")  # 历史字段，只读保留
+    target_exam = Column(String(64), default="")  # 历史字段，仅保留数据
+    target_date = Column(String(32), default="")  # 历史字段，仅保留数据
+    textbook = Column(String(128), default="")  # 历史字段，仅保留数据
+    qq = Column(String(32), default="")
+    wechat = Column(String(64), default="")
+    email = Column(String(128), default="")
+    phone = Column(String(32), default="")
     timezone = Column(String(32), default="Asia/Shanghai")
     notes = Column(Text, default="")
     created_at = Column(String(32), default="")
@@ -187,9 +192,12 @@ class Assignment(Base):
     student_id = Column(Integer, nullable=False, index=True)
     word_list_id = Column(Integer, nullable=False, index=True)
     title = Column(String(128), default="")
+    mode = Column(String(8), nullable=False, default="mix")  # mix | en2zh | zh2en
     status = Column(String(16), nullable=False, default="assigned")  # assigned | in_progress | completed | cancelled
     assigned_at = Column(String(32), default="")
+    start_at = Column(String(32), default="")  # 空 = 立即开始
     due_at = Column(String(32), default="")
+    cancelled_at = Column(String(32), default="")
     target_count = Column(Integer, default=0)
     lesson_id = Column(Integer, nullable=True, index=True)
     note = Column(Text, default="")

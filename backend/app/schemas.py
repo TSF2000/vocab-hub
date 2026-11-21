@@ -393,20 +393,26 @@ class AdminUserCreate(BaseModel):
     role: str = "student"
     teacher_id: Optional[int] = None
     display_name: str = ""
-    stage: str = ""
-    grade: str = ""
-    target_exam: str = ""
-    target_date: str = ""
+    stage_grade: str = ""
 
 
 class TeacherStudentCreate(BaseModel):
     username: str
     display_name: str = ""
-    stage: str = ""
-    grade: str = ""
-    target_exam: str = ""
-    target_date: str = ""
-    textbook: str = ""
+    stage_grade: str = ""
+    qq: str = ""
+    wechat: str = ""
+    email: str = ""
+    phone: str = ""
+
+
+class TeacherStudentUpdate(BaseModel):
+    display_name: Optional[str] = None
+    stage_grade: Optional[str] = None
+    qq: Optional[str] = None
+    wechat: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
 
 
 class BulkStudentsIn(BaseModel):
@@ -434,9 +440,32 @@ class AssignmentCreate(BaseModel):
     student_id: int
     word_list_id: int
     title: str = ""
+    mode: str = "mix"  # mix | en2zh | zh2en
+    start_at: str = ""
     due_at: str = ""
     note: str = ""
     lesson_id: Optional[int] = None
+
+
+class AssignmentBatchCreate(BaseModel):
+    student_ids: list[int] = []
+    word_list_id: int
+    title: str = ""
+    mode: str = "mix"
+    start_at: str = ""
+    due_at: str = ""
+    note: str = ""
+
+
+class AssignmentUpdateIn(BaseModel):
+    title: Optional[str] = None
+    start_at: Optional[str] = None
+    due_at: Optional[str] = None
+    note: Optional[str] = None
+
+
+class AssignmentCancelIn(BaseModel):
+    reason: str = ""
 
 
 class AssignmentOut(BaseModel):
@@ -445,9 +474,12 @@ class AssignmentOut(BaseModel):
     student_id: int
     word_list_id: int
     title: str
+    mode: str = "mix"
     status: str
     assigned_at: str = ""
+    start_at: str = ""
     due_at: str = ""
+    cancelled_at: str = ""
     target_count: int = 0
     completed_count: int = 0
     lesson_id: Optional[int] = None

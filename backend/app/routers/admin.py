@@ -39,9 +39,7 @@ def list_users(
                 {
                     "teacher_id": profile.teacher_id,
                     "display_name": profile.display_name,
-                    "stage": profile.stage,
-                    "grade": profile.grade,
-                    "target_exam": profile.target_exam,
+                    "stage_grade": profile.stage_grade or "",
                 }
             )
         items.append(data)
@@ -91,10 +89,7 @@ def create_user(
                 user_id=user.id,
                 teacher_id=teacher_id,
                 display_name=(payload.display_name or username)[:64],
-                stage=payload.stage or "",
-                grade=payload.grade or "",
-                target_exam=payload.target_exam or "",
-                target_date=payload.target_date or "",
+                stage_grade=(payload.stage_grade or "").strip()[:64],
                 timezone="Asia/Shanghai",
                 created_at=now_str(),
                 updated_at=now_str(),

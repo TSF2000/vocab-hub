@@ -346,9 +346,7 @@ def _call_model(
     payload_data = _model_payload(candidates)
     if profile:
         payload_data["student"] = {
-            "stage": profile.stage or "",
-            "grade": profile.grade or "",
-            "target_exam": profile.target_exam or "",
+            "stage_grade": profile.stage_grade or "",
         }
     payload = {
         "model": model,

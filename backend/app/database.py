@@ -426,6 +426,60 @@ def _backfill_word_merge() -> None:
         db.close()
 
 
+def _migrate_student_and_assignment_fields(conn) -> None:
+    """Add contact/single-grade fields and assignment form/time fields (idempotent)."""
+    tables = set(inspect(conn).get_table_names())
+    if "student_profiles" in tables:
+        _add_column(
+            conn, "student_profiles", "stage_grade",
+            "stage_grade VARCHAR(64) NOT NULL DEFAULT ''",
+        )
+        _add_column(conn, "student_profiles", "qq", "qq VARCHAR(32) NOT NULL DEFAULT ''")
+        _add_column(
+            conn, "student_profiles", "wechat",
+            "wechat VARCHAR(64) NOT NULL DEFAULT ''",
+        )
+        _add_column(
+            conn, "student_profiles", "email",
+            "email VARCHAR(128) NOT NULL DEFAULT ''",
+        )
+        _add_column(conn, "student_profiles", "phone", "phone VARCHAR(32) NOT NULL DEFAULT ''")
+    if "assignments" in tables:
+        _add_column(
+            conn, "assignments", "mode",
+            "mode VARCHAR(8) NOT NULL DEFAULT 'mix'",
+        )
+        _add_column(
+            conn, "assignments", "start_at",
+            "start_at VARCHAR(32) NOT NULL DEFAULT ''",
+        )
+        _add_column(
+            conn, "assignments", "cancelled_at",
+            "cancelled_at VARCHAR(32) NOT NULL DEFAULT ''",
+        )
+
+
+def _backfill_stage_grade() -> None:
+    """Fill stage_grade from the legacy stage/grade columns once (idempotent)."""
+    from .models import StudentProfile
+
+    db = SessionLocal()
+    try:
+        for profile in db.query(StudentProfile).all():
+            if (profile.stage_grade or "").strip():
+                continue
+            parts = [
+                str(value).strip()
+                for value in (profile.stage, profile.grade)
+                if value and str(value).strip()
+            ]
+            if parts:
+                profile.stage_grade = " · ".join(parts)[:64]
+        db.commit()
+    finally:
+        db.close()
+
+
 def _backfill_student_profiles() -> None:
     """Give every existing student a profile and a main teacher."""
     from .models import StudentProfile, User
@@ -623,8 +677,10 @@ def init_db():
         _migrate_lessons(conn)
         _migrate_word_merge(conn)
         _migrate_source_files(conn)
+        _migrate_student_and_assignment_fields(conn)
     _ensure_admin_and_claim()
     _backfill_word_lists()
     _backfill_word_merge()
     _backfill_student_profiles()
+    _backfill_stage_grade()
     _backfill_source_file_records()

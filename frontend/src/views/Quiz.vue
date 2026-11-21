@@ -247,14 +247,9 @@ import {
   loadSourceOptions
 } from '../composables/sourceFilter'
 import WordRootsCard from '../components/WordRootsCard.vue'
+import { PRACTICE_MODES as MODES } from '../constants/practice'
 
 const router = useRouter()
-
-const MODES = [
-  { key: 'mix', glyph: '⇄', name: '混合', desc: '英→中 / 中→英 随机' },
-  { key: 'en2zh', glyph: 'A', name: '英→中', desc: '看单词选中文释义' },
-  { key: 'zh2en', glyph: '中', name: '中→英', desc: '看中文选对应单词' }
-]
 
 const COUNTS = [
   { value: 10, label: '10 题' },
@@ -724,7 +719,7 @@ const scheduleAutoNext = () => {
 const startAssignment = async (assignmentId) => {
   loading.value = true
   try {
-    const payload = { mode: mode.value, assignment_id: assignmentId, force: false }
+    const payload = { assignment_id: assignmentId, force: false }
     let response
     try {
       response = await startPracticeSession(payload)

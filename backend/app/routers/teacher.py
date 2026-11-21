@@ -2,6 +2,7 @@
 """Teacher-scoped student account and overview endpoints."""
 import csv
 import io
+import re
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -23,6 +24,7 @@ from ..schemas import (
     BulkStudentsIn,
     StudentStatusIn,
     TeacherStudentCreate,
+    TeacherStudentUpdate,
     UserOut,
 )
 from ..services.audit import log_audit
@@ -55,18 +57,39 @@ def _validate_username(db: Session, username: str) -> str:
     return username
 
 
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_PHONE_RE = re.compile(r"^[0-9+\-\s]{6,20}$")
+_QQ_RE = re.compile(r"^\d{5,12}$")
+
+
+def _clean_contacts(qq: str, wechat: str, email: str, phone: str) -> dict:
+    """Trim and lightly validate the optional contact fields."""
+    qq = (qq or "").strip()[:32]
+    wechat = (wechat or "").strip()[:64]
+    email = (email or "").strip()[:128]
+    phone = (phone or "").strip()[:32]
+    if qq and not _QQ_RE.match(qq):
+        raise HTTPException(status_code=400, detail="QQ 号需为 5-12 位数字")
+    if email and not _EMAIL_RE.match(email):
+        raise HTTPException(status_code=400, detail="邮箱格式不正确")
+    if phone and not _PHONE_RE.match(phone):
+        raise HTTPException(status_code=400, detail="电话格式不正确")
+    return {"qq": qq, "wechat": wechat, "email": email, "phone": phone}
+
+
 def _create_student(
     db: Session,
     staff: User,
     username: str,
     display_name: str = "",
-    stage: str = "",
-    grade: str = "",
-    target_exam: str = "",
-    target_date: str = "",
-    textbook: str = "",
+    stage_grade: str = "",
+    qq: str = "",
+    wechat: str = "",
+    email: str = "",
+    phone: str = "",
 ) -> User:
     username = _validate_username(db, username)
+    contacts = _clean_contacts(qq, wechat, email, phone)
     user = User(
         username=username,
         password_hash=hash_password(INITIAL_PASSWORD),
@@ -83,14 +106,11 @@ def _create_student(
             user_id=user.id,
             teacher_id=staff.id,
             display_name=(display_name or username)[:64],
-            stage=stage or "",
-            grade=grade or "",
-            target_exam=target_exam or "",
-            target_date=target_date or "",
-            textbook=textbook or "",
+            stage_grade=(stage_grade or "").strip()[:64],
             timezone="Asia/Shanghai",
             created_at=now_str(),
             updated_at=now_str(),
+            **contacts,
         )
     )
     return user
@@ -156,11 +176,11 @@ def list_students(
                 "username": user.username,
                 "status": user.status,
                 "display_name": profile.display_name,
-                "stage": profile.stage,
-                "grade": profile.grade,
-                "target_exam": profile.target_exam,
-                "target_date": profile.target_date,
-                "textbook": profile.textbook,
+                "stage_grade": profile.stage_grade or "",
+                "qq": profile.qq or "",
+                "wechat": profile.wechat or "",
+                "email": profile.email or "",
+                "phone": profile.phone or "",
                 "teacher_id": profile.teacher_id,
                 "due": due.get(user.id, 0),
                 "week_sessions": int(row[1] or 0) if row else 0,
@@ -185,11 +205,11 @@ def create_student(
             staff,
             payload.username,
             payload.display_name,
-            payload.stage,
-            payload.grade,
-            payload.target_exam,
-            payload.target_date,
-            payload.textbook,
+            payload.stage_grade,
+            payload.qq,
+            payload.wechat,
+            payload.email,
+            payload.phone,
         )
     except HTTPException:
         db.rollback()
@@ -224,6 +244,16 @@ def bulk_create_students(
         if not username:
             errors.append({"line": index, "error": "缺少 username"})
             continue
+        stage_grade = (row.get("stage_grade") or "").strip()
+        if not stage_grade:
+            stage_grade = " · ".join(
+                part
+                for part in (
+                    (row.get("stage") or "").strip(),
+                    (row.get("grade") or "").strip(),
+                )
+                if part
+            )
         try:
             with db.begin_nested():
                 user = _create_student(
@@ -231,11 +261,11 @@ def bulk_create_students(
                     staff,
                     username,
                     (row.get("display_name") or "").strip(),
-                    (row.get("stage") or "").strip(),
-                    (row.get("grade") or "").strip(),
-                    (row.get("target_exam") or "").strip(),
-                    (row.get("target_date") or "").strip(),
-                    (row.get("textbook") or "").strip(),
+                    stage_grade,
+                    (row.get("qq") or "").strip(),
+                    (row.get("wechat") or "").strip(),
+                    (row.get("email") or "").strip(),
+                    (row.get("phone") or "").strip(),
                 )
                 db.flush()
             created.append(user)
@@ -304,6 +334,57 @@ def reset_student_password(
     return {"password": INITIAL_PASSWORD, "must_change_password": True}
 
 
+@router.patch("/students/{student_id}")
+def update_student(
+    student_id: int,
+    payload: TeacherStudentUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    staff: User = Depends(require_staff),
+):
+    profile = _profile_for(db, staff, student_id)
+    user = db.query(User).filter(User.id == student_id, User.deleted_at == "").first()
+    if not user:
+        raise HTTPException(status_code=404, detail="学生不存在")
+
+    fields = payload.model_dump(exclude_unset=True)
+    changed: list[str] = []
+    if "display_name" in fields:
+        profile.display_name = (fields["display_name"] or "").strip()[:64]
+        changed.append("display_name")
+    if "stage_grade" in fields:
+        profile.stage_grade = (fields["stage_grade"] or "").strip()[:64]
+        changed.append("stage_grade")
+
+    contact_keys = ("qq", "wechat", "email", "phone")
+    if any(key in fields for key in contact_keys):
+        merged = {
+            key: fields[key] if key in fields else (getattr(profile, key) or "")
+            for key in contact_keys
+        }
+        contacts = _clean_contacts(**merged)
+        for key, value in contacts.items():
+            setattr(profile, key, value)
+        changed.extend(key for key in contact_keys if key in fields)
+
+    if not changed:
+        return {"id": user.id, "updated": []}
+
+    profile.updated_at = now_str()
+    log_audit(
+        db,
+        staff,
+        "user.update",
+        "user",
+        user.id,
+        user.id,
+        {"fields": changed},
+        request,
+    )
+    db.commit()
+    return {"id": user.id, "updated": changed}
+
+
 @router.patch("/students/{student_id}/status")
 def update_student_status(
     student_id: int,
@@ -312,12 +393,17 @@ def update_student_status(
     db: Session = Depends(get_db),
     staff: User = Depends(require_staff),
 ):
+    if payload.status not in ("active", "suspended"):
+        raise HTTPException(status_code=400, detail="状态只能是 active 或 suspended")
     _profile_for(db, staff, student_id)
-    if payload.status not in ("active", "suspended", "graduated"):
-        raise HTTPException(status_code=400, detail="状态只能是 active、suspended 或 graduated")
     user = db.query(User).filter(User.id == student_id, User.deleted_at == "").first()
     if not user:
         raise HTTPException(status_code=404, detail="学生不存在")
+    if user.role != "student":
+        raise HTTPException(status_code=400, detail="只能修改学生状态")
+    if user.id == staff.id:
+        raise HTTPException(status_code=400, detail="不能修改自己的状态")
+    previous = user.status
     stamp = now_str()
     user.status = payload.status
     if payload.status != "active":
@@ -343,7 +429,7 @@ def update_student_status(
         "user",
         user.id,
         user.id,
-        {"status": payload.status},
+        {"from": previous, "to": payload.status},
         request,
     )
     db.commit()
@@ -397,11 +483,11 @@ def student_overview(
         ).model_dump(),
         "profile": {
             "display_name": profile.display_name,
-            "stage": profile.stage,
-            "grade": profile.grade,
-            "target_exam": profile.target_exam,
-            "target_date": profile.target_date,
-            "textbook": profile.textbook,
+            "stage_grade": profile.stage_grade or "",
+            "qq": profile.qq or "",
+            "wechat": profile.wechat or "",
+            "email": profile.email or "",
+            "phone": profile.phone or "",
         },
         "today_answered": answered,
         "today_correct": correct,

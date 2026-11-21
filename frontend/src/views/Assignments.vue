@@ -20,7 +20,10 @@
           </div>
           <div class="record-meta">
             <span>{{ item.word_list_title || '词表' }}</span>
+            <span>形式：{{ modeLabel(item.mode) }}</span>
             <span>共 {{ item.target_count }} 词</span>
+            <span v-if="item.start_at">开始 {{ item.start_at }}</span>
+            <span v-else>立即开始</span>
             <span v-if="item.due_at">截止 {{ item.due_at }}</span>
             <span v-else>不限截止时间</span>
           </div>
@@ -39,9 +42,10 @@
           <button
             v-if="item.status === 'assigned' || item.status === 'in_progress'"
             class="btn primary"
+            :disabled="!canStart(item)"
             @click="start(item)"
           >
-            {{ item.completed_count ? '继续练习' : '开始练习' }}
+            {{ !canStart(item) ? '未到开始时间' : (item.completed_count ? '继续练习' : '开始练习') }}
           </button>
         </div>
       </article>
@@ -54,6 +58,7 @@ import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getMyAssignments } from '../api'
+import { modeLabel } from '../constants/practice'
 
 const router = useRouter()
 const items = ref([])
@@ -69,6 +74,12 @@ const statusLabel = (status) => ({
 const percent = (item) => {
   if (!item.target_count) return 0
   return Math.min(100, Math.round((item.completed_count / item.target_count) * 100))
+}
+
+const canStart = (item) => {
+  if (!item.start_at) return true
+  const start = new Date(item.start_at.replace(' ', 'T')).getTime()
+  return Number.isNaN(start) || Date.now() >= start
 }
 
 const load = async () => {
@@ -235,6 +246,11 @@ h1 {
 
 .btn.primary:hover {
   opacity: 0.9;
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 @media (max-width: 720px) {

@@ -60,11 +60,23 @@ export const resetStudentPassword = (id) =>
 export const updateStudentStatus = (id, status) =>
   api.patch(`/teacher/students/${id}/status`, { status })
 
+export const updateTeacherStudent = (id, data) =>
+  api.patch(`/teacher/students/${id}`, data)
+
 export const getStudentOverview = (id) => api.get(`/teacher/students/${id}/overview`)
 
 export const getWordLists = () => api.get('/word-lists')
 
 export const createAssignment = (data) => api.post('/teacher/assignments', data)
+
+export const createAssignmentsBatch = (data) =>
+  api.post('/teacher/assignments/batch', data)
+
+export const updateAssignment = (id, data) =>
+  api.patch(`/teacher/assignments/${id}`, data)
+
+export const cancelAssignment = (id, reason = '') =>
+  api.post(`/teacher/assignments/${id}/cancel`, { reason })
 
 export const getTeacherAssignments = () => api.get('/teacher/assignments')
 
