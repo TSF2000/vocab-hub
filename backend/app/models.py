@@ -65,6 +65,26 @@ class WordSource(Base):
     created_at = Column(String(32), default="")
 
 
+class FileDir(Base):
+    """A logical folder in the material library.
+
+    Directories only exist in the database; the file bytes stay flat in
+    FILES_DIR so moving a file is a single-row update.
+    """
+
+    __tablename__ = "file_dirs"
+    __table_args__ = (
+        UniqueConstraint("name", name="uq_file_dir_name"),
+        _MYSQL,
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(64), nullable=False, index=True)
+    created_by = Column(Integer, nullable=False, default=0)
+    created_by_name = Column(String(64), nullable=False, default="")
+    created_at = Column(String(32), default="")
+
+
 class SourceFile(Base):
     """A downloadable material file registered in the library.
 
@@ -80,6 +100,7 @@ class SourceFile(Base):
     ext = Column(String(16), default="")
     size = Column(Integer, default=0)
     list_no = Column(Integer, default=0)
+    dir_id = Column(Integer, nullable=False, default=0, index=True)  # 0 = 未分类
     imported_by = Column(Integer, nullable=False, default=0, index=True)
     imported_by_name = Column(String(64), nullable=False, default="")
     created_at = Column(String(32), default="")

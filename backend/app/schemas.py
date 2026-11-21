@@ -273,7 +273,20 @@ class ImportCommit(BaseModel):
     token: str
     file_name: str
     list_no: int
+    dir_id: int = 0
+    overwrite_existing: bool = False
     entries: list[ImportEntry]
+
+
+class FileDirIn(BaseModel):
+    name: str
+
+
+class FileUpdateIn(BaseModel):
+    """文件移动 / 改名；两个字段至少给一个。"""
+
+    dir_id: Optional[int] = None
+    new_name: Optional[str] = None
 
 
 class RootsParseIn(BaseModel):

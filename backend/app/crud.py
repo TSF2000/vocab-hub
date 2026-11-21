@@ -11,6 +11,7 @@ from sqlalchemy import func, or_
 from .models import (
     Assignment,
     AssignmentItem,
+    FileDir,
     SourceFile,
     Word,
     WordList,
@@ -260,8 +261,12 @@ def upsert_source_file(
     list_no: int = 0,
     user_id: int = 0,
     user_name: str = "",
+    dir_id: Optional[int] = None,
 ) -> SourceFile | None:
-    """Register a material file once; repeated calls only refresh metadata."""
+    """Register a material file once; repeated calls only refresh metadata.
+
+    `dir_id=None` 表示不动目录（既有调用方不会把文件误挪回未分类）。
+    """
     name = (name or "").strip()
     if not name:
         return None
@@ -273,6 +278,7 @@ def upsert_source_file(
             ext=ext,
             size=size or 0,
             list_no=list_no or 0,
+            dir_id=dir_id or 0,
             imported_by=user_id or 0,
             imported_by_name=user_name or "",
             created_at=now_str(),
@@ -283,6 +289,8 @@ def upsert_source_file(
     row.size = size or 0
     if list_no:
         row.list_no = list_no
+    if dir_id is not None:
+        row.dir_id = dir_id
     if user_id:
         row.imported_by = user_id
         row.imported_by_name = user_name or ""
@@ -292,6 +300,100 @@ def upsert_source_file(
 def delete_source_file(db: Session, name: str) -> None:
     db.query(SourceFile).filter(SourceFile.name == name).delete(
         synchronize_session=False
+    )
+
+
+def get_source_file(db: Session, name: str) -> SourceFile | None:
+    return db.query(SourceFile).filter(SourceFile.name == name).first()
+
+
+def source_file_by_name_key(db: Session, name: str, exclude_name: str = "") -> SourceFile | None:
+    """大小写不敏感地按文件名查记录（MySQL/SQLite 行为一致）。"""
+    from .services.file_names import name_key
+
+    q = db.query(SourceFile).filter(func.lower(SourceFile.name) == name_key(name))
+    if exclude_name:
+        q = q.filter(SourceFile.name != exclude_name)
+    return q.first()
+
+
+def source_name_in_use(db: Session, name: str) -> bool:
+    """目标文件名是否已被历史词源引用（含软删词，避免来源混淆）。"""
+    if not name:
+        return False
+    if db.query(Word.id).filter(Word.source == name).first():
+        return True
+    if db.query(WordSource.id).filter(WordSource.source == name).first():
+        return True
+    return db.query(WordList.id).filter(WordList.source == name).first() is not None
+
+
+def rename_source_references(db: Session, old: str, new: str) -> dict[str, int]:
+    """文件改名时同步三张表的 source，返回各表影响行数。"""
+    if not old or not new or old == new:
+        return {"words": 0, "word_sources": 0, "word_lists": 0}
+    words = (
+        db.query(Word)
+        .filter(Word.source == old)
+        .update({Word.source: new}, synchronize_session=False)
+    )
+    sources = (
+        db.query(WordSource)
+        .filter(WordSource.source == old)
+        .update({WordSource.source: new}, synchronize_session=False)
+    )
+    lists = (
+        db.query(WordList)
+        .filter(WordList.source == old)
+        .update({WordList.source: new}, synchronize_session=False)
+    )
+    return {"words": words, "word_sources": sources, "word_lists": lists}
+
+
+# ---- 资料目录（逻辑目录，磁盘仍平铺） ----
+
+def list_file_dirs(db: Session) -> list[FileDir]:
+    return db.query(FileDir).order_by(FileDir.id).all()
+
+
+def get_file_dir(db: Session, dir_id: int) -> FileDir | None:
+    if not dir_id:
+        return None
+    return db.query(FileDir).filter(FileDir.id == dir_id).first()
+
+
+def file_dir_by_name_key(db: Session, name: str, exclude_id: int = 0) -> FileDir | None:
+    from .services.file_names import name_key
+
+    q = db.query(FileDir).filter(func.lower(FileDir.name) == name_key(name))
+    if exclude_id:
+        q = q.filter(FileDir.id != exclude_id)
+    return q.first()
+
+
+def create_file_dir(
+    db: Session, name: str, user_id: int = 0, user_name: str = ""
+) -> FileDir:
+    row = FileDir(
+        name=name,
+        created_by=user_id or 0,
+        created_by_name=user_name or "",
+        created_at=now_str(),
+    )
+    db.add(row)
+    return row
+
+
+def source_files_in_dir(db: Session, dir_id: int) -> list[SourceFile]:
+    return db.query(SourceFile).filter(SourceFile.dir_id == dir_id).all()
+
+
+def move_orphan_files_out(db: Session, dir_id: int) -> int:
+    """目录删除前把指向它的记录（文件已不在磁盘）挪回未分类。"""
+    return (
+        db.query(SourceFile)
+        .filter(SourceFile.dir_id == dir_id)
+        .update({SourceFile.dir_id: 0}, synchronize_session=False)
     )
 
 

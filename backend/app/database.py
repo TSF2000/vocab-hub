@@ -90,6 +90,33 @@ def source_files() -> dict[int, str]:
     return mapping
 
 
+def _source_file_list_no_map(conn) -> dict[int, str]:
+    """list_no -> 文件名映射：先读 source_files 表，再用磁盘扫描补齐。
+
+    `_migrate` 在 `_migrate_source_files` 之前执行，此时可能还没有 dir_id 列，
+    因此这里只依赖已有的 name / list_no 两列。
+    """
+    mapping: dict[int, str] = {}
+    try:
+        tables = inspect(conn).get_table_names()
+        if "source_files" in tables:
+            columns = {c["name"] for c in inspect(conn).get_columns("source_files")}
+            if "name" in columns and "list_no" in columns:
+                rows = conn.execute(
+                    text(
+                        "SELECT name, list_no FROM source_files "
+                        "WHERE list_no IS NOT NULL AND list_no > 0"
+                    )
+                ).fetchall()
+                for name, list_no in rows:
+                    mapping.setdefault(int(list_no), name)
+    except Exception:  # noqa: BLE001 - 回填只是尽力而为，不能阻断迁移
+        mapping = {}
+    for list_no, name in source_files().items():
+        mapping.setdefault(list_no, name)
+    return mapping
+
+
 def _migrate(conn) -> None:
     """Lightweight schema upgrades for existing databases."""
     cols = {col["name"] for col in inspect(conn).get_columns("words")}
@@ -104,7 +131,7 @@ def _migrate(conn) -> None:
                 text("ALTER TABLE words ADD COLUMN roots_data TEXT DEFAULT '{}'")
             )
 
-    mapping = source_files()
+    mapping = _source_file_list_no_map(conn)
     if mapping:
         rows = conn.execute(
             text("SELECT id, list_no FROM words WHERE source IS NULL OR source = ''")
@@ -454,6 +481,25 @@ def _migrate_source_files(conn) -> None:
         "imported_by_name VARCHAR(64) NOT NULL DEFAULT ''",
     )
     _ensure_index(conn, "source_files", "ix_source_files_imported_by", "imported_by")
+    _add_column(
+        conn,
+        "source_files",
+        "dir_id",
+        "dir_id INTEGER NOT NULL DEFAULT 0",
+    )
+    _ensure_index(conn, "source_files", "ix_source_files_dir_id", "dir_id")
+    # 只读自检：不新增唯一索引，因此这里只告警，不中止迁移。
+    try:
+        dups = conn.execute(
+            text(
+                "SELECT LOWER(name) AS key, COUNT(*) AS total FROM source_files "
+                "GROUP BY LOWER(name) HAVING COUNT(*) > 1"
+            )
+        ).fetchall()
+        for key, total in dups:
+            print(f"[db] 警告：source_files 存在仅在大小写上重复的文件名 {key}（{total} 条）")
+    except Exception:  # noqa: BLE001 - 自检失败不影响迁移
+        pass
 
 
 def _backfill_source_file_records() -> None:
