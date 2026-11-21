@@ -192,6 +192,22 @@ export const deleteFile = (name, withWords = false) =>
     params: { confirm: true, with_words: withWords }
   })
 
+// 资料目录（逻辑目录）
+export const getFileDirs = () => api.get('/files/dirs')
+
+export const createFileDir = (name) => api.post('/files/dirs', { name })
+
+export const renameFileDir = (id, name) => api.patch(`/files/dirs/${id}`, { name })
+
+export const deleteFileDir = (id) =>
+  api.delete(`/files/dirs/${id}`, { params: { confirm: true } })
+
+export const updateFile = (name, data) =>
+  api.patch(`/files/${encodeURIComponent(name)}`, data)
+
+export const checkFileName = (name) =>
+  api.get('/files/name-check', { params: { name } })
+
 // Quiz API
 export const generateQuiz = (data) => api.post('/quiz', data)
 
@@ -223,9 +239,9 @@ export const getDictAudio = (word) =>
   `/api/dict/audio?word=${encodeURIComponent(word)}`
 
 // PDF import
-export const previewPdf = (file, onUploadProgress) =>
+export const previewPdf = (file, onUploadProgress, dirId = 0, fileName = '') =>
   api.post('/import/pdf/preview', file, {
-    params: { file_name: file.name },
+    params: { file_name: fileName || file.name, dir_id: dirId },
     headers: { 'Content-Type': 'application/pdf' },
     timeout: 120000,
     onUploadProgress

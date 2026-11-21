@@ -224,6 +224,50 @@
         <div class="pick-note">
           解析规则：序号列 + 英文单词列 + 中文释义列；缺中文释义的条目会标红且不能导入，缺词性、库内重复的条目会提示。
         </div>
+
+        <div class="pick-fields">
+          <label class="pick-field">
+            <span class="pick-label">目标目录</span>
+            <el-select v-model="importDirId" placeholder="选择目录" class="pick-control">
+              <el-option :value="0" label="未分类" />
+              <el-option v-for="d in importDirs" :key="d.id" :value="d.id" :label="d.name" />
+            </el-select>
+          </label>
+          <button type="button" class="lnk" @click="newDirOpen = !newDirOpen">＋ 新建目录</button>
+        </div>
+
+        <div v-if="newDirOpen" class="pick-fields">
+          <label class="pick-field">
+            <span class="pick-label">新目录名</span>
+            <input v-model="newDirName" class="inp" spellcheck="false" maxlength="40" />
+          </label>
+          <button type="button" class="btn" :disabled="dirCreating" @click="createImportDir">
+            {{ dirCreating ? '创建中…' : '创建' }}
+          </button>
+        </div>
+
+        <div class="pick-fields">
+          <label class="pick-field">
+            <span class="pick-label">保存文件名</span>
+            <input
+              v-model="importName"
+              class="inp"
+              spellcheck="false"
+              @input="scheduleNameCheck"
+            />
+          </label>
+        </div>
+        <div v-if="nameCheck && nameCheck.available === false" class="pick-warn">
+          ⚠ 文件名「{{ nameCheck.normalized_name || importName }}」已存在
+          <button type="button" class="lnk" @click="useSuggestedName">
+            改用 {{ nameCheck.suggested_name }}
+          </button>
+          <label class="pick-overwrite">
+            <input v-model="overwriteExisting" type="checkbox" />
+            覆盖同名文件
+          </label>
+        </div>
+        <div v-else-if="checkingName" class="pick-checking">正在检查文件名…</div>
       </div>
 
       <!-- 第二步：预览校验 -->
@@ -232,6 +276,7 @@
           <div class="imp-file">
             <b>{{ preview.file_name }}</b>
             <span>目标词表 List {{ preview.list_no }}</span>
+            <span>目录：{{ preview.dir_name || '未分类' }}</span>
           </div>
           <div class="imp-stats">
             <span class="stat">共 <b>{{ preview.summary.total }}</b></span>
@@ -745,6 +790,9 @@ import {
   fillRoots,
   previewPdf,
   commitPdf,
+  getFileDirs,
+  createFileDir,
+  checkFileName,
   lookupWord,
   getAdminUsers,
   createAdminUser,
@@ -1450,6 +1498,82 @@ const selectedFile = ref(null)
 const parsing = ref(false)
 const importing = ref(false)
 const preview = ref(null)
+const overwriteExisting = ref(false)
+
+const importDirs = ref([])
+const importDirId = ref(0)
+const importName = ref('')
+const nameCheck = ref(null)
+const checkingName = ref(false)
+const newDirOpen = ref(false)
+const newDirName = ref('')
+const dirCreating = ref(false)
+let nameTimer = null
+
+const importDirName = computed(() => {
+  if (!importDirId.value) return '未分类'
+  const hit = importDirs.value.find(d => d.id === importDirId.value)
+  return hit ? hit.name : '未分类'
+})
+
+const loadImportDirs = async () => {
+  try {
+    const { data } = await getFileDirs()
+    importDirs.value = data
+  } catch {
+    importDirs.value = []
+  }
+}
+
+const runNameCheck = async () => {
+  const name = (importName.value || '').trim()
+  if (!name) {
+    nameCheck.value = null
+    return
+  }
+  checkingName.value = true
+  try {
+    const { data } = await checkFileName(name)
+    nameCheck.value = data
+  } catch {
+    nameCheck.value = null
+  } finally {
+    checkingName.value = false
+  }
+}
+
+const scheduleNameCheck = () => {
+  if (nameTimer) clearTimeout(nameTimer)
+  nameTimer = setTimeout(runNameCheck, 300)
+}
+
+const useSuggestedName = () => {
+  if (nameCheck.value?.suggested_name) {
+    importName.value = nameCheck.value.suggested_name
+    scheduleNameCheck()
+  }
+}
+
+const createImportDir = async () => {
+  const name = (newDirName.value || '').trim()
+  if (!name) {
+    ElMessage.warning('请输入目录名')
+    return
+  }
+  dirCreating.value = true
+  try {
+    const { data } = await createFileDir(name)
+    await loadImportDirs()
+    importDirId.value = data.id
+    newDirOpen.value = false
+    newDirName.value = ''
+    ElMessage.success(`已创建目录「${data.name}」`)
+  } catch (err) {
+    ElMessage.error(err?.response?.data?.detail || '新建目录失败')
+  } finally {
+    dirCreating.value = false
+  }
+}
 
 const importRows = computed(() =>
   preview.value ? preview.value.entries.filter(e => e.status !== 'error') : []
@@ -1553,6 +1677,7 @@ const setAction = (entry, action) => {
 
 const openImport = () => {
   resetImport()
+  loadImportDirs()
   importDialog.value = true
 }
 
@@ -1561,6 +1686,12 @@ const resetImport = () => {
   selectedFile.value = null
   parsing.value = false
   importing.value = false
+  importName.value = ''
+  nameCheck.value = null
+  importDirId.value = 0
+  overwriteExisting.value = false
+  newDirOpen.value = false
+  newDirName.value = ''
   uploadRef.value?.clearFiles?.()
 }
 
@@ -1573,10 +1704,14 @@ const onFileChange = (file) => {
     return
   }
   selectedFile.value = file.raw
+  importName.value = file.name
+  overwriteExisting.value = false
+  runNameCheck()
 }
 
 const onFileRemove = () => {
   selectedFile.value = null
+  nameCheck.value = null
 }
 
 const onExceed = (files) => {
@@ -1589,9 +1724,14 @@ const parsePdfFile = async () => {
     ElMessage.warning('请先选择 PDF 文件')
     return
   }
+  const name = (importName.value || '').trim()
+  if (!name) {
+    ElMessage.warning('请填写保存文件名')
+    return
+  }
   parsing.value = true
   try {
-    const { data } = await previewPdf(selectedFile.value)
+    const { data } = await previewPdf(selectedFile.value, undefined, importDirId.value, name)
     data.entries.forEach((entry) => {
       entry.posText = (entry.pos || []).join(', ')
       entry.existing = entry.existing || null
@@ -1616,6 +1756,13 @@ const parsePdfFile = async () => {
       entry.expanded = entry.status === 'duplicate'
     })
     preview.value = data
+    importName.value = data.file_name || name
+    nameCheck.value = {
+      available: !data.name_conflict,
+      normalized_name: data.file_name,
+      suggested_name: data.suggested_name,
+      existing: null
+    }
     if (!data.entries.length) {
       ElMessage.warning('没有解析到单词，请确认 PDF 带有文本层')
     }
@@ -1646,8 +1793,10 @@ const confirmImport = async () => {
   try {
     const { data } = await commitPdf({
       token: preview.value.token,
-      file_name: preview.value.file_name,
+      file_name: (importName.value || '').trim() || preview.value.file_name,
+      dir_id: preview.value.dir_id || 0,
       list_no: preview.value.list_no,
+      overwrite_existing: overwriteExisting.value,
       entries
     })
     ElMessage.success(
@@ -2349,6 +2498,60 @@ onMounted(() => {
   font-size: 11.5px;
   color: var(--muted);
   line-height: 1.75;
+}
+
+.pick-fields {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.pick-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 auto;
+}
+
+.pick-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.pick-control {
+  width: 100%;
+}
+
+.pick-field .inp {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.pick-warn {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #c94f4f;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.pick-overwrite {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.pick-checking {
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--muted);
 }
 
 .imp-summary {

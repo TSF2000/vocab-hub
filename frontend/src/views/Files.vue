@@ -3,36 +3,113 @@
     <header class="brand">
       <div class="kicker">LIBRARY · MATERIALS</div>
       <h1>文件下载</h1>
-      <div class="muted">共 {{ files.length }} 个文件 · 可在线预览或下载原文件</div>
+      <div class="muted">
+        共 {{ files.length }} 个文件<span v-if="dirs.length"> · {{ dirs.length }} 个目录</span>
+      </div>
+      <div v-if="isAdmin" class="brand-ops">
+        <button class="btn" @click="openDirDialog('create')">＋ 新建目录</button>
+      </div>
     </header>
 
-    <div class="file-list">
-      <article v-for="(f, i) in files" :key="f.name" class="file-card">
-        <div class="file-index">{{ i + 1 }}</div>
-
-        <div class="file-icon">{{ f.ext ? f.ext.toUpperCase() : 'FILE' }}</div>
-
-        <div class="file-info">
-          <div class="file-name-row">
-            <span class="file-title">{{ f.name }}</span>
-          </div>
-          <div class="file-meta">
-            <span>{{ formatSize(f.size) }}</span>
-            <span v-if="f.imported_by_name">导入人：{{ f.imported_by_name }}</span>
+    <div class="dir-groups">
+      <section v-for="g in groups" :key="g.key" class="dir-group">
+        <div class="dir-head">
+          <button class="dir-toggle" @click="toggleGroup(g.key)">
+            <span class="dir-caret">{{ collapsed[g.key] ? '▸' : '▾' }}</span>
+            <span class="dir-name">{{ g.name }}</span>
+            <span class="dir-count">{{ g.files.length }}</span>
+          </button>
+          <div v-if="isAdmin && g.id" class="dir-ops">
+            <button class="lnk" @click="openDirDialog('rename', g)">改名</button>
+            <button class="lnk danger" @click="confirmDeleteDir(g)">删除</button>
           </div>
         </div>
 
-        <div class="file-actions">
-          <button class="btn" @click="previewFile(f)">预览</button>
-          <button class="btn solid" @click="downloadFile(f)">下载</button>
-          <button v-if="isAdmin" class="btn danger" @click="openDelete(f)">删除</button>
+        <div v-show="!collapsed[g.key]" class="file-list">
+          <article v-for="(f, i) in g.files" :key="f.name" class="file-card">
+            <div class="file-index">{{ i + 1 }}</div>
+
+            <div class="file-icon">{{ f.ext ? f.ext.toUpperCase() : 'FILE' }}</div>
+
+            <div class="file-info">
+              <div class="file-name-row">
+                <span class="file-title">{{ f.name }}</span>
+              </div>
+              <div class="file-meta">
+                <span>{{ formatSize(f.size) }}</span>
+                <span v-if="f.imported_by_name">导入人：{{ f.imported_by_name }}</span>
+              </div>
+            </div>
+
+            <div class="file-actions">
+              <button class="btn" @click="previewFile(f)">预览</button>
+              <button class="btn solid" @click="downloadFile(f)">下载</button>
+              <button v-if="isAdmin" class="btn" @click="openEdit(f)">移动</button>
+              <button v-if="isAdmin" class="btn danger" @click="openDelete(f)">删除</button>
+            </div>
+          </article>
+
+          <div v-if="!g.files.length" class="empty">暂无文件</div>
         </div>
-      </article>
+      </section>
 
       <div v-if="!files.length" class="empty">暂无资料文件</div>
     </div>
 
-    <p class="hint">把文件放入 backend/data/files/ 即可自动出现在此列表，HTML / PDF 支持在线预览</p>
+    <p class="hint">新导入的文件归入所选目录；直接放入 backend/data/files/ 的文件会出现在「未分类」</p>
+
+    <!-- 移动 / 改名 -->
+    <el-dialog
+      v-model="editDialog"
+      title="移动或重命名文件"
+      width="480px"
+      class="del-dialog"
+      append-to-body
+      :close-on-click-modal="false"
+    >
+      <div class="form-body">
+        <label class="form-label">目标目录</label>
+        <el-select v-model="editDirId" class="form-control" placeholder="选择目录">
+          <el-option :value="0" label="未分类" />
+          <el-option v-for="d in dirs" :key="d.id" :value="d.id" :label="d.name" />
+        </el-select>
+        <label class="form-label">文件名</label>
+        <input v-model="editName" class="inp" spellcheck="false" />
+        <div v-if="editError" class="form-error">{{ editError }}</div>
+      </div>
+      <template #footer>
+        <div class="del-actions">
+          <button class="btn" @click="editDialog = false">取消</button>
+          <button class="btn primary solid" :disabled="savingEdit" @click="submitEdit">
+            {{ savingEdit ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </template>
+    </el-dialog>
+
+    <!-- 新建 / 重命名目录 -->
+    <el-dialog
+      v-model="dirDialog"
+      :title="dirMode === 'create' ? '新建目录' : '重命名目录'"
+      width="420px"
+      class="del-dialog"
+      append-to-body
+      :close-on-click-modal="false"
+    >
+      <div class="form-body">
+        <label class="form-label">目录名</label>
+        <input v-model="dirNameInput" class="inp" spellcheck="false" maxlength="40" />
+        <div v-if="dirError" class="form-error">{{ dirError }}</div>
+      </div>
+      <template #footer>
+        <div class="del-actions">
+          <button class="btn" @click="dirDialog = false">取消</button>
+          <button class="btn primary solid" :disabled="savingDir" @click="submitDir">
+            {{ savingDir ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </template>
+    </el-dialog>
 
     <el-dialog
       v-model="delDialog"
@@ -65,17 +142,63 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
-import { getFiles, getSources, deleteFile } from '../api'
+import { ref, computed, onMounted, reactive } from 'vue'
+import {
+  getFiles,
+  getSources,
+  deleteFile,
+  getFileDirs,
+  createFileDir,
+  renameFileDir,
+  deleteFileDir,
+  updateFile
+} from '../api'
 import { isAdmin } from '../composables/auth'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
+
+const UNCLASSIFIED = 0
 
 const files = ref([])
+const dirs = ref([])
 const sourceCounts = ref({})
+const collapsed = reactive({})
+
 const delDialog = ref(false)
 const delTarget = ref(null)
 const delMode = ref('file')
 const deleting = ref(false)
+
+const editDialog = ref(false)
+const editTarget = ref(null)
+const editDirId = ref(UNCLASSIFIED)
+const editName = ref('')
+const editError = ref('')
+const savingEdit = ref(false)
+
+const dirDialog = ref(false)
+const dirMode = ref('create')
+const dirTarget = ref(null)
+const dirNameInput = ref('')
+const dirError = ref('')
+const savingDir = ref(false)
+
+const groups = computed(() => {
+  const byDir = new Map()
+  byDir.set(UNCLASSIFIED, {
+    key: 'dir-0',
+    id: 0,
+    name: '未分类',
+    files: []
+  })
+  dirs.value.forEach((d) => {
+    byDir.set(d.id, { key: `dir-${d.id}`, id: d.id, name: d.name, files: [] })
+  })
+  files.value.forEach((f) => {
+    const g = byDir.get(f.dir_id || 0) || byDir.get(UNCLASSIFIED)
+    g.files.push(f)
+  })
+  return Array.from(byDir.values())
+})
 
 const delWordCount = computed(() =>
   delTarget.value ? sourceCounts.value[delTarget.value.name] || 0 : 0
@@ -86,6 +209,12 @@ const formatSize = (bytes) => {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+const errorText = (err, fallback) => err?.response?.data?.detail || fallback
+
+const toggleGroup = (key) => {
+  collapsed[key] = !collapsed[key]
 }
 
 const previewFile = (row) => {
@@ -110,6 +239,15 @@ const load = async () => {
   }
 }
 
+const loadDirs = async () => {
+  try {
+    const { data } = await getFileDirs()
+    dirs.value = data
+  } catch {
+    dirs.value = []
+  }
+}
+
 const loadSourceCounts = async () => {
   try {
     const { data } = await getSources()
@@ -120,6 +258,99 @@ const loadSourceCounts = async () => {
     sourceCounts.value = map
   } catch {
     sourceCounts.value = {}
+  }
+}
+
+const reloadAll = async () => {
+  await Promise.all([load(), loadDirs()])
+  loadSourceCounts()
+}
+
+const openEdit = (row) => {
+  editTarget.value = row
+  editDirId.value = row.dir_id || UNCLASSIFIED
+  editName.value = row.name
+  editError.value = ''
+  editDialog.value = true
+}
+
+const submitEdit = async () => {
+  if (!editTarget.value) return
+  const payload = {}
+  const nextName = (editName.value || '').trim()
+  if (editDirId.value !== (editTarget.value.dir_id || UNCLASSIFIED)) {
+    payload.dir_id = editDirId.value
+  }
+  if (nextName && nextName !== editTarget.value.name) {
+    payload.new_name = nextName
+  }
+  if (!Object.keys(payload).length) {
+    editDialog.value = false
+    return
+  }
+  savingEdit.value = true
+  editError.value = ''
+  try {
+    await updateFile(editTarget.value.name, payload)
+    ElMessage.success('已更新')
+    editDialog.value = false
+    await reloadAll()
+  } catch (err) {
+    editError.value = errorText(err, '保存失败')
+  } finally {
+    savingEdit.value = false
+  }
+}
+
+const openDirDialog = (mode, group = null) => {
+  dirMode.value = mode
+  dirTarget.value = group
+  dirNameInput.value = mode === 'rename' ? group.name : ''
+  dirError.value = ''
+  dirDialog.value = true
+}
+
+const submitDir = async () => {
+  const name = (dirNameInput.value || '').trim()
+  if (!name) {
+    dirError.value = '目录名不能为空'
+    return
+  }
+  savingDir.value = true
+  dirError.value = ''
+  try {
+    if (dirMode.value === 'create') {
+      await createFileDir(name)
+      ElMessage.success(`已创建目录「${name}」`)
+    } else if (dirTarget.value) {
+      await renameFileDir(dirTarget.value.id, name)
+      ElMessage.success('目录已改名')
+    }
+    dirDialog.value = false
+    await reloadAll()
+  } catch (err) {
+    dirError.value = errorText(err, '保存失败')
+  } finally {
+    savingDir.value = false
+  }
+}
+
+const confirmDeleteDir = async (group) => {
+  try {
+    await ElMessageBox.confirm(
+      `确定删除目录「${group.name}」吗？目录必须为空。`,
+      '删除目录',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteFileDir(group.id)
+    ElMessage.success('目录已删除')
+    await reloadAll()
+  } catch (err) {
+    ElMessage.error(errorText(err, '删除目录失败'))
   }
 }
 
@@ -141,18 +372,16 @@ const confirmDelete = async () => {
       duration: 3000
     })
     delDialog.value = false
-    await load()
-    loadSourceCounts()
-  } catch {
-    ElMessage.error('删除失败')
+    await reloadAll()
+  } catch (err) {
+    ElMessage.error(errorText(err, '删除失败'))
   } finally {
     deleting.value = false
   }
 }
 
 onMounted(() => {
-  load()
-  loadSourceCounts()
+  reloadAll()
 })
 </script>
 
@@ -187,6 +416,84 @@ onMounted(() => {
 .brand .muted {
   font-size: 12.5px;
   color: var(--muted);
+}
+
+.brand-ops {
+  margin-top: 12px;
+}
+
+.dir-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.dir-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 4px 8px;
+  border-bottom: 1px solid var(--soft);
+  margin-bottom: 10px;
+}
+
+.dir-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  color: var(--ink);
+  font-family: inherit;
+}
+
+.dir-caret {
+  font-size: 11px;
+  color: var(--muted);
+  width: 12px;
+}
+
+.dir-name {
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.dir-count {
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-weight: 700;
+}
+
+.dir-ops {
+  display: flex;
+  gap: 12px;
+}
+
+.lnk {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--accent-2);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.lnk:hover {
+  text-decoration: underline;
+}
+
+.lnk.danger {
+  color: #c94f4f;
 }
 
 .file-list {
@@ -260,6 +567,8 @@ onMounted(() => {
 .file-actions {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .btn {
@@ -328,11 +637,50 @@ onMounted(() => {
   gap: 10px;
 }
 
+.form-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.form-label {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.form-control {
+  width: 100%;
+}
+
+.inp {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--soft);
+  background: var(--card);
+  color: var(--ink);
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 13px;
+  font-family: inherit;
+}
+
+.inp:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.form-error {
+  font-size: 12px;
+  color: #c94f4f;
+  margin-top: 2px;
+}
+
 .empty {
   text-align: center;
   color: var(--muted);
   font-size: 13.5px;
-  padding: 40px 0;
+  padding: 28px 0;
 }
 
 .hint {
@@ -390,7 +738,6 @@ onMounted(() => {
   .file-actions {
     grid-area: actions;
     justify-content: flex-end;
-    flex-wrap: wrap;
   }
 }
 </style>
