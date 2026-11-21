@@ -13,7 +13,7 @@
           <router-link v-if="isLoggedIn" to="/history" class="nav-link" :class="{ active: $route.path.startsWith('/history') }">练习历史</router-link>
           <router-link to="/files" class="nav-link" :class="{ active: $route.path === '/files' }">文件下载</router-link>
           <router-link v-if="isStaff" to="/teacher" class="nav-link" :class="{ active: $route.path === '/teacher' }">教学管理</router-link>
-          <router-link v-if="isAdmin" to="/admin" class="nav-link" :class="{ active: $route.path === '/admin' }">词库管理</router-link>
+          <router-link v-if="isAdmin" to="/admin" class="nav-link" :class="{ active: $route.path.startsWith('/admin') }">管理后台</router-link>
         </nav>
         <div class="topbar-right">
           <el-dropdown v-if="isLoggedIn" trigger="click" @command="onUserCommand">

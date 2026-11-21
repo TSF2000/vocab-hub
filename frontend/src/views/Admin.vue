@@ -1,56 +1,11 @@
 <template>
   <div class="page">
+    <AdminTabs />
     <header class="brand">
       <div class="kicker">ADMIN · VOCABULARY</div>
       <h1>词库管理</h1>
-      <div class="muted">
-        共 {{ total }} 个单词 · 增删改后立即生效 ·
-        <router-link to="/admin/settings" class="settings-link">系统设置 →</router-link>
-      </div>
+      <div class="muted">共 {{ total }} 个单词 · 增删改后立即生效</div>
     </header>
-
-    <section class="account-panel">
-      <div class="account-head">
-        <div>
-          <h2>账号管理</h2>
-          <div class="muted">管理员可创建学生、教师与管理员账号，初始密码统一为 123456</div>
-        </div>
-        <div class="account-tools">
-          <label class="deleted-toggle">
-            <input v-model="includeDeleted" type="checkbox" @change="loadAccounts" />
-            显示已删除
-          </label>
-          <button class="btn primary" @click="openAccountCreate">+ 新建账号</button>
-        </div>
-      </div>
-      <div v-if="accountsLoading" class="account-empty">加载中…</div>
-      <div v-else-if="!accounts.length" class="account-empty">暂无账号</div>
-      <div v-else class="account-list">
-        <div
-          v-for="account in accounts"
-          :key="account.id"
-          class="account-row"
-          :class="{ deleted: account.deleted_at }"
-        >
-          <div class="account-name">
-            {{ account.username }}
-            <span v-if="account.role === 'admin'" class="role">管理员</span>
-            <span v-else-if="account.role === 'teacher'" class="role">教师</span>
-            <span v-else class="role">学生</span>
-            <span v-if="account.deleted_at" class="role deleted-role">已删除</span>
-          </div>
-          <div class="account-meta">
-            创建 {{ account.created_at || '—' }} · 最近登录 {{ account.last_login_at || '—' }} ·
-            {{ account.password_changed_at ? '已修改密码' : '仍为初始密码' }}
-          </div>
-          <button
-            v-if="!account.deleted_at && account.id !== authState.user?.id"
-            class="mini danger"
-            @click="removeAccount(account)"
-          >删除</button>
-        </div>
-      </div>
-    </section>
 
     <div class="toolbar">
       <input
@@ -747,28 +702,6 @@
         </div>
       </template>
     </el-dialog>
-
-    <el-dialog v-model="accountDialog" title="新建账号" width="420px">
-      <el-form label-position="top">
-        <el-form-item label="用户名">
-          <el-input v-model="accountForm.username" maxlength="32" placeholder="2-32 个字符" />
-        </el-form-item>
-        <el-form-item label="角色">
-          <el-select v-model="accountForm.role" style="width: 100%">
-            <el-option label="学生" value="student" />
-            <el-option label="教师" value="teacher" />
-            <el-option label="管理员" value="admin" />
-          </el-select>
-        </el-form-item>
-        <div class="fill-hint">
-          创建后初始密码为 123456；学生与教师首次登录时必须先修改密码。
-        </div>
-      </el-form>
-      <template #footer>
-        <el-button @click="accountDialog = false">取消</el-button>
-        <el-button type="primary" :loading="accountSaving" @click="submitAccount">创建</el-button>
-      </template>
-    </el-dialog>
   </div>
 </template>
 
@@ -793,83 +726,11 @@ import {
   getFileDirs,
   createFileDir,
   checkFileName,
-  lookupWord,
-  getAdminUsers,
-  createAdminUser,
-  deleteAdminUser
+  lookupWord
 } from '../api'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { authState } from '../composables/auth'
+import AdminTabs from '../components/AdminTabs.vue'
 import WordRootsCard from '../components/WordRootsCard.vue'
-
-const accounts = ref([])
-const accountsLoading = ref(false)
-const includeDeleted = ref(false)
-const accountDialog = ref(false)
-const accountSaving = ref(false)
-const accountForm = reactive({ username: '', role: 'student' })
-
-const loadAccounts = async () => {
-  accountsLoading.value = true
-  try {
-    const { data } = await getAdminUsers(includeDeleted.value)
-    accounts.value = data.items || []
-  } catch (error) {
-    ElMessage.error(error?.response?.data?.detail || '加载账号失败')
-  } finally {
-    accountsLoading.value = false
-  }
-}
-
-const openAccountCreate = () => {
-  accountForm.username = ''
-  accountForm.role = 'student'
-  accountDialog.value = true
-}
-
-const submitAccount = async () => {
-  const username = accountForm.username.trim()
-  if (username.length < 2 || username.length > 32) {
-    ElMessage.warning('用户名长度需为 2-32 个字符')
-    return
-  }
-  accountSaving.value = true
-  try {
-    await createAdminUser({ username, role: accountForm.role })
-    accountDialog.value = false
-    ElMessage.success(`账号 ${username} 已创建，初始密码 123456`)
-    loadAccounts()
-  } catch (error) {
-    ElMessage.error(error?.response?.data?.detail || '创建账号失败')
-  } finally {
-    accountSaving.value = false
-  }
-}
-
-const removeAccount = async (account) => {
-  try {
-    await ElMessageBox.confirm(
-      `确定删除账号「${account.username}」吗？删除为逻辑删除，学习数据会保留但该账号无法再登录。`,
-      '删除账号',
-      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' }
-    )
-  } catch {
-    return
-  }
-  try {
-    await deleteAdminUser(account.id)
-    ElMessage.success('账号已删除')
-    loadAccounts()
-  } catch (error) {
-    ElMessage.error(error?.response?.data?.detail || '删除账号失败')
-  }
-}
-
-onMounted(() => {
-  loadPageSources()
-  load()
-  loadAccounts()
-})
 
 const words = ref([])
 const total = ref(0)
@@ -1816,7 +1677,6 @@ const confirmImport = async () => {
 onMounted(() => {
   loadPageSources()
   load()
-  loadAccounts()
 })
 </script>
 
@@ -1851,16 +1711,6 @@ onMounted(() => {
 .brand .muted {
   font-size: 12.5px;
   color: var(--muted);
-}
-
-.settings-link {
-  color: var(--accent);
-  font-weight: 700;
-  text-decoration: none;
-}
-
-.settings-link:hover {
-  text-decoration: underline;
 }
 
 .toolbar {
@@ -2096,31 +1946,6 @@ onMounted(() => {
   gap: 8px;
 }
 
-.mini {
-  border: 1px solid var(--soft);
-  background: transparent;
-  color: var(--accent-2);
-  border-radius: 999px;
-  padding: 5px 14px;
-  font-size: 12px;
-  font-weight: 600;
-  font-family: inherit;
-  cursor: pointer;
-  transition: 0.14s;
-}
-
-.mini:hover {
-  border-color: var(--edge);
-}
-
-.mini.danger {
-  color: #c94f4f;
-}
-
-.mini.danger:hover {
-  border-color: #c94f4f;
-}
-
 .empty {
   text-align: center;
   color: var(--muted);
@@ -2147,39 +1972,6 @@ onMounted(() => {
   color: var(--muted);
   margin-top: 26px;
   line-height: 1.9;
-}
-
-.btn {
-  border: 1px solid var(--soft);
-  background: transparent;
-  color: var(--accent-2);
-  border-radius: 999px;
-  font-size: 13px;
-  font-weight: 700;
-  font-family: inherit;
-  padding: 10px 22px;
-  cursor: pointer;
-  transition: 0.16s;
-  white-space: nowrap;
-}
-
-.btn:hover {
-  border-color: var(--edge);
-}
-
-.btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
-}
-
-.btn.primary:hover {
-  opacity: 0.92;
-}
-
-.btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
 }
 
 .form {
@@ -2221,28 +2013,6 @@ onMounted(() => {
 
 .roots-preview .roots-card {
   margin-top: 0;
-}
-
-.inp {
-  border: 1px solid var(--soft);
-  background: transparent;
-  border-radius: 10px;
-  padding: 9px 12px;
-  font-size: 13px;
-  font-family: inherit;
-  color: var(--ink);
-  outline: none;
-  resize: vertical;
-  transition: 0.14s;
-}
-
-.inp:focus {
-  border-color: var(--accent);
-}
-
-.inp::placeholder {
-  color: var(--muted);
-  opacity: 0.7;
 }
 
 .word-field {
@@ -3134,112 +2904,5 @@ onMounted(() => {
 
 [data-theme='night'] .eg-tag {
   color: #e3b567;
-}
-
-.account-panel {
-  margin-bottom: 18px;
-  padding: 16px 18px;
-  border: 1px solid var(--soft);
-  border-radius: 14px;
-  background: var(--card);
-  box-shadow: var(--shadow-soft);
-}
-
-.account-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 12px;
-}
-
-.account-head h2 {
-  margin: 0 0 4px;
-  font-size: 15px;
-  color: var(--ink);
-}
-
-.account-tools {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.deleted-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--muted);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.account-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.account-row {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 10px 12px;
-  border: 1px solid var(--soft);
-  border-radius: 10px;
-}
-
-.account-row.deleted {
-  opacity: 0.6;
-}
-
-.account-name {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--ink);
-}
-
-.role {
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 10.5px;
-  font-weight: 700;
-}
-
-.deleted-role {
-  background: var(--hover);
-  color: var(--muted);
-}
-
-.account-meta {
-  flex: 1.4;
-  color: var(--muted);
-  font-size: 11.5px;
-}
-
-.account-empty {
-  padding: 18px;
-  text-align: center;
-  color: var(--muted);
-  font-size: 12.5px;
-}
-
-@media (max-width: 720px) {
-  .account-head,
-  .account-row {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-
-  .account-tools {
-    width: 100%;
-    justify-content: space-between;
-  }
 }
 </style>

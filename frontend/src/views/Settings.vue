@@ -1,5 +1,6 @@
 <template>
   <div class="page">
+    <AdminTabs />
     <header class="head">
       <div>
         <div class="kicker">ADMIN · SETTINGS</div>
@@ -8,7 +9,6 @@
           本地模型服务地址与模型名，仅管理员可见；保存后立即生效，无需重启服务
         </div>
       </div>
-      <router-link to="/admin" class="btn ghost">返回词库管理</router-link>
     </header>
 
     <section class="panel">
@@ -94,6 +94,7 @@ import {
   saveLocalLlmSettings,
   testLocalLlm
 } from '../api'
+import AdminTabs from '../components/AdminTabs.vue'
 
 const settings = ref({
   base_url: '',
@@ -390,51 +391,6 @@ h2 {
   flex-wrap: wrap;
   gap: 10px;
   margin-top: 18px;
-}
-
-.btn {
-  border: 1px solid var(--soft);
-  background: transparent;
-  color: var(--ink);
-  border-radius: 999px;
-  font-size: 13px;
-  font-weight: 700;
-  font-family: inherit;
-  padding: 10px 22px;
-  cursor: pointer;
-  transition: 0.16s;
-  text-decoration: none;
-  white-space: nowrap;
-}
-
-.btn:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.btn.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
-}
-
-.btn.primary:hover {
-  opacity: 0.92;
-  color: #fff;
-}
-
-.btn.danger {
-  color: #c0392b;
-}
-
-.btn.danger:hover {
-  border-color: #c0392b;
-  color: #c0392b;
-}
-
-.btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
 }
 
 .result {
