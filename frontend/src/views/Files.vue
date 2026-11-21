@@ -1,13 +1,15 @@
 <template>
   <div class="page">
-    <header class="brand">
-      <div class="kicker">LIBRARY · MATERIALS</div>
-      <h1>文件下载</h1>
-      <div class="muted">
-        共 {{ files.length }} 个文件<span v-if="dirs.length"> · {{ dirs.length }} 个目录</span>
+    <header class="head">
+      <div>
+        <div class="kicker">LIBRARY · MATERIALS</div>
+        <h1>文件下载</h1>
+        <div class="muted">
+          共 {{ files.length }} 个文件<span v-if="dirs.length"> · {{ dirs.length }} 个目录</span>
+        </div>
       </div>
-      <div v-if="isAdmin" class="brand-ops">
-        <button class="btn" @click="openDirDialog('create')">＋ 新建目录</button>
+      <div v-if="isAdmin" class="head-actions">
+        <button class="btn ghost" @click="openDirDialog('create')">＋ 新建目录</button>
       </div>
     </header>
 
@@ -17,10 +19,10 @@
         <el-option :value="0" label="未分类" />
         <el-option v-for="d in dirs" :key="d.id" :value="d.id" :label="d.name" />
       </el-select>
-      <button class="btn primary solid" :disabled="batchRunning" @click="runBatchMove">
+      <button class="btn primary" :disabled="batchRunning" @click="runBatchMove">
         {{ batchRunning ? '移动中…' : '移动到' }}
       </button>
-      <button class="btn" @click="clearSelection">取消选择</button>
+      <button class="btn ghost" @click="clearSelection">取消选择</button>
     </div>
 
     <div class="dir-groups">
@@ -64,10 +66,10 @@
             </div>
 
             <div class="file-actions">
-              <button class="btn" @click="previewFile(f)">预览</button>
-              <button class="btn solid" @click="downloadFile(f)">下载</button>
-              <button v-if="isAdmin" class="btn" @click="openEdit(f)">移动</button>
-              <button v-if="isAdmin" class="btn danger" @click="openDelete(f)">删除</button>
+              <button class="mini" @click="previewFile(f)">预览</button>
+              <button class="mini primary" @click="downloadFile(f)">下载</button>
+              <button v-if="isAdmin" class="mini" @click="openEdit(f)">移动</button>
+              <button v-if="isAdmin" class="mini danger" @click="openDelete(f)">删除</button>
             </div>
           </article>
 
@@ -89,20 +91,22 @@
       append-to-body
       :close-on-click-modal="false"
     >
-      <div class="form-body">
-        <label class="form-label">目标目录</label>
-        <el-select v-model="editDirId" class="form-control" placeholder="选择目录">
-          <el-option :value="0" label="未分类" />
-          <el-option v-for="d in dirs" :key="d.id" :value="d.id" :label="d.name" />
-        </el-select>
-        <label class="form-label">文件名</label>
-        <input v-model="editName" class="inp" spellcheck="false" />
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item label="目标目录">
+          <el-select v-model="editDirId" style="width: 100%" placeholder="选择目录">
+            <el-option :value="0" label="未分类" />
+            <el-option v-for="d in dirs" :key="d.id" :value="d.id" :label="d.name" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="文件名">
+          <el-input v-model="editName" spellcheck="false" />
+        </el-form-item>
         <div v-if="editError" class="form-error">{{ editError }}</div>
-      </div>
+      </el-form>
       <template #footer>
-        <div class="del-actions">
-          <button class="btn" @click="editDialog = false">取消</button>
-          <button class="btn primary solid" :disabled="savingEdit" @click="submitEdit">
+        <div class="form-actions">
+          <button class="btn ghost" @click="editDialog = false">取消</button>
+          <button class="btn primary" :disabled="savingEdit" @click="submitEdit">
             {{ savingEdit ? '保存中…' : '保存' }}
           </button>
         </div>
@@ -118,15 +122,16 @@
       append-to-body
       :close-on-click-modal="false"
     >
-      <div class="form-body">
-        <label class="form-label">目录名</label>
-        <input v-model="dirNameInput" class="inp" spellcheck="false" maxlength="40" />
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item label="目录名">
+          <el-input v-model="dirNameInput" spellcheck="false" maxlength="40" clearable />
+        </el-form-item>
         <div v-if="dirError" class="form-error">{{ dirError }}</div>
-      </div>
+      </el-form>
       <template #footer>
-        <div class="del-actions">
-          <button class="btn" @click="dirDialog = false">取消</button>
-          <button class="btn primary solid" :disabled="savingDir" @click="submitDir">
+        <div class="form-actions">
+          <button class="btn ghost" @click="dirDialog = false">取消</button>
+          <button class="btn primary" :disabled="savingDir" @click="submitDir">
             {{ savingDir ? '保存中…' : '保存' }}
           </button>
         </div>
@@ -153,8 +158,8 @@
         </ul>
       </div>
       <template #footer>
-        <div class="del-actions">
-          <button class="btn primary solid" @click="batchResultDialog = false">知道了</button>
+        <div class="form-actions">
+          <button class="btn primary" @click="batchResultDialog = false">知道了</button>
         </div>
       </template>
     </el-dialog>
@@ -178,9 +183,9 @@
         </el-radio-group>
       </div>
       <template #footer>
-        <div class="del-actions">
-          <button class="btn" @click="delDialog = false">取消</button>
-          <button class="btn dangerous" :disabled="deleting" @click="confirmDelete">
+        <div class="form-actions">
+          <button class="btn ghost" @click="delDialog = false">取消</button>
+          <button class="btn danger-solid" :disabled="deleting" @click="confirmDelete">
             {{ deleting ? '删除中…' : '确认删除' }}
           </button>
         </div>
@@ -491,9 +496,19 @@ onMounted(() => {
   padding: 34px 18px 80px;
 }
 
-.brand {
-  text-align: center;
+.head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
   margin-bottom: 22px;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .kicker {
@@ -504,7 +519,7 @@ onMounted(() => {
   font-weight: 700;
 }
 
-.brand h1 {
+.head h1 {
   font-size: 27px;
   letter-spacing: -0.02em;
   margin: 8px 0 6px;
@@ -512,13 +527,9 @@ onMounted(() => {
   color: var(--ink);
 }
 
-.brand .muted {
+.head .muted {
   font-size: 12.5px;
   color: var(--muted);
-}
-
-.brand-ops {
-  margin-top: 12px;
 }
 
 .dir-groups {
@@ -717,53 +728,6 @@ onMounted(() => {
   justify-content: flex-end;
 }
 
-.btn {
-  border: 1px solid var(--soft);
-  background: transparent;
-  color: var(--accent-2);
-  border-radius: 999px;
-  font-size: 12.5px;
-  font-weight: 700;
-  font-family: inherit;
-  padding: 8px 18px;
-  cursor: pointer;
-  transition: 0.16s;
-}
-
-.btn:hover {
-  border-color: var(--edge);
-}
-
-.btn.solid {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #fff;
-}
-
-.btn.solid:hover {
-  opacity: 0.92;
-}
-
-.btn.danger {
-  border-color: rgba(201, 79, 79, 0.45);
-  color: #c94f4f;
-}
-
-.btn.danger:hover {
-  background: rgba(201, 79, 79, 0.08);
-  border-color: #c94f4f;
-}
-
-.btn.dangerous {
-  background: #c94f4f;
-  border-color: #c94f4f;
-  color: #fff;
-}
-
-.btn.dangerous:hover:not(:disabled) {
-  opacity: 0.92;
-}
-
 .del-title {
   font-size: 13.5px;
   color: var(--zh);
@@ -777,12 +741,6 @@ onMounted(() => {
   margin: 6px 0 16px;
 }
 
-.del-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-}
-
 .batch-result .batch-fails {
   margin: 10px 0 0;
   padding-left: 18px;
@@ -791,45 +749,6 @@ onMounted(() => {
   font-size: 12px;
   color: #c94f4f;
   line-height: 1.8;
-}
-
-.form-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.form-label {
-  font-size: 12px;
-  color: var(--muted);
-  font-weight: 700;
-}
-
-.form-control {
-  width: 100%;
-}
-
-.inp {
-  width: 100%;
-  box-sizing: border-box;
-  border: 1px solid var(--soft);
-  background: var(--card);
-  color: var(--ink);
-  border-radius: 10px;
-  padding: 9px 12px;
-  font-size: 13px;
-  font-family: inherit;
-}
-
-.inp:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.form-error {
-  font-size: 12px;
-  color: #c94f4f;
-  margin-top: 2px;
 }
 
 .empty {
@@ -852,20 +771,25 @@ onMounted(() => {
     padding: 22px 12px 56px;
   }
 
-  .brand h1 {
+  .head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .head h1 {
     font-size: 25px;
   }
 
-  .file-actions .btn {
-    padding: 7px 14px;
-    font-size: 12.5px;
+  .file-actions .mini {
+    padding: 6px 12px;
   }
 
-  .del-actions {
+  .form-actions {
     gap: 8px;
   }
 
-  .del-actions .btn {
+  .form-actions .btn {
     flex: 1 1 0;
     justify-content: center;
     min-height: 38px;
