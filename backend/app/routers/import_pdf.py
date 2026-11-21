@@ -13,9 +13,10 @@ from sqlalchemy.orm import Session
 from .. import config, crud, dict_db
 from ..database import get_db
 from ..deps import require_admin
-from ..models import User
+from ..models import SourceFile, User
 from ..schemas import ImportCommit
 from ..services import dict_local
+from ..services import file_names
 from ..services.audio import generate_missing_audio, generate_missing_example_audio
 from ..services.pdf_import import parse_pdf, validate_entry
 from ..services.phonetic import backfill_words_ipa
@@ -33,11 +34,36 @@ TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")
 MAX_SIZE = 30 * 1024 * 1024
 
 
-def _safe_pdf_name(name: str) -> str:
-    name = os.path.basename((name or "").strip()) or "import.pdf"
-    if not name.lower().endswith(".pdf"):
-        name += ".pdf"
-    return name
+def _disk_names() -> set[str]:
+    if not os.path.isdir(config.FILES_DIR):
+        return set()
+    return {
+        name
+        for name in os.listdir(config.FILES_DIR)
+        if not name.startswith(".")
+        and os.path.isfile(os.path.join(config.FILES_DIR, name))
+    }
+
+
+def _taken_names(db: Session) -> set[str]:
+    names = {row.name for row in db.query(SourceFile).all()}
+    return names | _disk_names()
+
+
+def _name_conflict(db: Session, name: str) -> bool:
+    if crud.source_file_by_name_key(db, name) is not None:
+        return True
+    key = file_names.name_key(name)
+    return any(file_names.name_key(item) == key for item in _disk_names())
+
+
+def _target_dir(db: Session, dir_id: int):
+    if not dir_id:
+        return None
+    row = crud.get_file_dir(db, dir_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="目标目录不存在")
+    return row
 
 
 def _entry_status(entry: dict) -> str:
@@ -89,6 +115,7 @@ def _cleanup_tmp(max_age: float = 24 * 3600) -> None:
 async def preview_pdf(
     request: Request,
     file_name: str = Query("import.pdf"),
+    dir_id: int = Query(0),
     db: Session = Depends(get_db),
     _admin: User = Depends(require_admin),
 ):
@@ -100,7 +127,12 @@ async def preview_pdf(
     if not data.startswith(b"%PDF"):
         raise HTTPException(status_code=400, detail="仅支持 PDF 文件")
 
-    name = _safe_pdf_name(file_name)
+    try:
+        name = file_names.pdf_name(file_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    dir_row = _target_dir(db, dir_id)
+
     os.makedirs(TMP_DIR, exist_ok=True)
     _cleanup_tmp()
     token = uuid.uuid4().hex
@@ -165,6 +197,10 @@ async def preview_pdf(
     return {
         "token": token,
         "file_name": name,
+        "dir_id": dir_id,
+        "dir_name": dir_row.name if dir_row else "",
+        "name_conflict": _name_conflict(db, name),
+        "suggested_name": file_names.suggest_file_name(name, _taken_names(db)),
         "list_no": list_no,
         "entries": entries,
         "summary": summary,
@@ -184,7 +220,24 @@ def commit_pdf(
     if not os.path.isfile(tmp_path):
         raise HTTPException(status_code=400, detail="预览已过期，请重新上传文件")
 
-    name = _safe_pdf_name(payload.file_name)
+    try:
+        name = file_names.pdf_name(payload.file_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    dir_row = _target_dir(db, payload.dir_id)
+    existing_file = crud.source_file_by_name_key(db, name)
+    disk_names = _disk_names()
+    disk_hit = any(file_names.name_key(item) == file_names.name_key(name) for item in disk_names)
+    if (existing_file is not None or disk_hit) and not payload.overwrite_existing:
+        where = ""
+        if existing_file is not None:
+            dir_of_file = crud.get_file_dir(db, existing_file.dir_id or 0)
+            where = f"（已在「{dir_of_file.name}」）" if dir_of_file else ""
+        raise HTTPException(
+            status_code=409,
+            detail=f"文件名「{name}」已存在{where}，请改名或勾选覆盖",
+        )
+
     inserted = updated = merged = skipped = 0
     created_words: list[str] = []
     created_cns: list[str] = []
@@ -257,7 +310,49 @@ def commit_pdf(
             }
             merged += 1
 
-    db.commit()
+    # 文件和词一起提交：先把字节写成同目录临时文件，避免覆盖到一半。
+    os.makedirs(config.FILES_DIR, exist_ok=True)
+    dest = os.path.join(config.FILES_DIR, name)
+    staged = f"{dest}.{uuid.uuid4().hex}.tmp"
+    try:
+        shutil.copyfile(tmp_path, staged)
+        os.replace(staged, dest)
+    except OSError as exc:
+        db.rollback()
+        if os.path.isfile(staged):
+            try:
+                os.remove(staged)
+            except OSError:
+                pass
+        raise HTTPException(status_code=500, detail=f"保存文件失败：{exc}") from exc
+
+    crud.upsert_source_file(
+        db,
+        name,
+        size=os.path.getsize(dest),
+        list_no=payload.list_no,
+        user_id=admin.id,
+        user_name=admin.username,
+        dir_id=payload.dir_id,
+    )
+    try:
+        db.commit()
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        if existing_file is None:
+            # 全新文件：数据库没落库，磁盘副本也删掉，保持一致
+            try:
+                os.remove(dest)
+            except OSError:
+                pass
+        raise HTTPException(
+            status_code=500, detail=f"保存导入结果失败：{type(exc).__name__}"
+        ) from exc
+
+    try:
+        os.remove(tmp_path)
+    except OSError:
+        pass
 
     if created_words:
         threading.Thread(
@@ -273,20 +368,6 @@ def commit_pdf(
             daemon=True,
         ).start()
 
-    os.makedirs(config.FILES_DIR, exist_ok=True)
-    dest = os.path.join(config.FILES_DIR, name)
-    shutil.copyfile(tmp_path, dest)
-    os.remove(tmp_path)
-    crud.upsert_source_file(
-        db,
-        name,
-        size=os.path.getsize(dest),
-        list_no=payload.list_no,
-        user_id=admin.id,
-        user_name=admin.username,
-    )
-    db.commit()
-
     return {
         "inserted": inserted,
         "updated": updated,
@@ -294,4 +375,6 @@ def commit_pdf(
         "skipped": skipped,
         "list_no": payload.list_no,
         "file_name": name,
+        "dir_id": payload.dir_id,
+        "dir_name": dir_row.name if dir_row else "",
     }
