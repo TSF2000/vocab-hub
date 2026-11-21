@@ -129,7 +129,7 @@
       </div>
 
       <div v-if="tab === 'guest'" class="notice">
-        只统计入口页与公开只读接口的访问：站内页面切换不单独记录，同一网络与设备的访客会合并；IP 已脱敏。
+        只统计入口页与公开只读接口的访问：站内页面切换不单独记录，同一网络与设备的访客会合并；IP 记录完整地址。
       </div>
 
       <div v-if="loading" class="empty">加载中…</div>
@@ -158,7 +158,7 @@
                 <div v-if="row.target_user_id" class="sub">学生 #{{ row.target_user_id }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="IP" min-width="110" prop="ip" />
+            <el-table-column label="IP" min-width="140" prop="ip" />
             <el-table-column label="详情" min-width="120">
               <template #default="{ row }">
                 <el-popover trigger="click" width="320" placement="left">
@@ -191,7 +191,7 @@
             <el-table-column label="失败原因" min-width="120">
               <template #default="{ row }">{{ row.failure_reason || '—' }}</template>
             </el-table-column>
-            <el-table-column label="IP" min-width="110" prop="ip" />
+            <el-table-column label="IP" min-width="140" prop="ip" />
             <el-table-column label="设备" width="90" prop="device_type" />
             <el-table-column label="UA / 请求" min-width="170">
               <template #default="{ row }">
@@ -225,7 +225,7 @@
                 <span v-if="row.is_bot" class="bot-tag">爬虫</span>
               </template>
             </el-table-column>
-            <el-table-column label="IP" min-width="110" prop="ip" />
+            <el-table-column label="IP" min-width="140" prop="ip" />
             <el-table-column label="设备" width="90" prop="device_type" />
             <el-table-column label="最近访问" min-width="150">
               <template #default="{ row }">

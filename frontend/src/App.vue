@@ -12,10 +12,42 @@
           <router-link v-if="isLoggedIn" to="/marks" class="nav-link" :class="{ active: $route.path === '/marks' }">复习本</router-link>
           <router-link v-if="isLoggedIn" to="/history" class="nav-link" :class="{ active: $route.path.startsWith('/history') }">练习历史</router-link>
           <router-link to="/files" class="nav-link" :class="{ active: $route.path === '/files' }">文件下载</router-link>
-          <router-link v-if="isAdmin" to="/vocab" class="nav-link" :class="{ active: $route.path.startsWith('/vocab') }">词库管理</router-link>
-          <router-link v-if="isStaff" to="/teacher" class="nav-link" :class="{ active: $route.path === '/teacher' }">教学管理</router-link>
-          <router-link v-if="isStaff" to="/logs" class="nav-link" :class="{ active: $route.path.startsWith('/logs') }">日志</router-link>
-          <router-link v-if="isAdmin" to="/admin/accounts" class="nav-link" :class="{ active: $route.path.startsWith('/admin') }">后台管理</router-link>
+          <el-dropdown
+            v-if="isAdmin"
+            ref="manageDropdown"
+            trigger="hover"
+            :show-timeout="80"
+            @command="onNavCommand"
+          >
+            <button class="nav-link nav-dropdown" :class="{ active: manageActive }" @click="openGroup(manageDropdown)">
+              管理<span class="nav-caret">▾</span>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="/vocab">词库管理</el-dropdown-item>
+                <el-dropdown-item command="/teacher">教学管理</el-dropdown-item>
+                <el-dropdown-item command="/logs">日志</el-dropdown-item>
+                <el-dropdown-item command="/admin/accounts">后台管理</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+          <el-dropdown
+            v-else-if="isStaff"
+            ref="teachingDropdown"
+            trigger="hover"
+            :show-timeout="80"
+            @command="onNavCommand"
+          >
+            <button class="nav-link nav-dropdown" :class="{ active: teachingActive }" @click="openGroup(teachingDropdown)">
+              教学<span class="nav-caret">▾</span>
+            </button>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="/teacher">教学管理</el-dropdown-item>
+                <el-dropdown-item command="/logs">日志</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </nav>
         <div class="topbar-right">
           <el-dropdown v-if="isLoggedIn" trigger="click" @command="onUserCommand">
@@ -89,7 +121,7 @@
 
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
   authState,
@@ -104,6 +136,25 @@ import {
 } from './composables/auth'
 
 const router = useRouter()
+const route = useRoute()
+
+// Hover opens the group on desktop; the click handler covers touch and keyboard.
+const manageDropdown = ref(null)
+const teachingDropdown = ref(null)
+const openGroup = (dropdown) => dropdown.value?.handleOpen?.()
+
+const inGroup = (paths) =>
+  paths.some((path) => route.path === path || route.path.startsWith(path + '/'))
+const manageActive = computed(
+  () => isAdmin.value && inGroup(['/vocab', '/teacher', '/logs', '/admin'])
+)
+const teachingActive = computed(
+  () => !isAdmin.value && isStaff.value && inGroup(['/teacher', '/logs'])
+)
+
+const onNavCommand = (path) => {
+  if (path && path !== route.path) router.push(path)
+}
 
 const themes = [
   { key: 'paper', name: '暖纸', bg: '#f6f2ea', accent: '#c04822' },
@@ -383,6 +434,21 @@ body {
   color: var(--accent);
   background: var(--accent-soft);
   font-weight: 600;
+}
+
+.nav-dropdown {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: transparent;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.nav-caret {
+  font-size: 9px;
+  opacity: 0.75;
 }
 
 .topbar-right {
