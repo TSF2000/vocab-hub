@@ -11,9 +11,28 @@
       </div>
     </header>
 
+    <div v-if="isAdmin && selectedNames.length" class="batch-bar">
+      <span class="batch-count">已选 {{ selectedNames.length }} 个文件</span>
+      <el-select v-model="batchDirId" class="batch-select" placeholder="目标目录">
+        <el-option :value="0" label="未分类" />
+        <el-option v-for="d in dirs" :key="d.id" :value="d.id" :label="d.name" />
+      </el-select>
+      <button class="btn primary solid" :disabled="batchRunning" @click="runBatchMove">
+        {{ batchRunning ? '移动中…' : '移动到' }}
+      </button>
+      <button class="btn" @click="clearSelection">取消选择</button>
+    </div>
+
     <div class="dir-groups">
       <section v-for="g in groups" :key="g.key" class="dir-group">
         <div class="dir-head">
+          <label v-if="isAdmin && g.files.length" class="group-check">
+            <input
+              type="checkbox"
+              :checked="isGroupAllSelected(g)"
+              @change="toggleGroupSelection(g)"
+            />
+          </label>
           <button class="dir-toggle" @click="toggleGroup(g.key)">
             <span class="dir-caret">{{ collapsed[g.key] ? '▸' : '▾' }}</span>
             <span class="dir-name">{{ g.name }}</span>
@@ -26,7 +45,10 @@
         </div>
 
         <div v-show="!collapsed[g.key]" class="file-list">
-          <article v-for="(f, i) in g.files" :key="f.name" class="file-card">
+          <article v-for="(f, i) in g.files" :key="f.name" class="file-card" :class="{ 'with-check': isAdmin }">
+            <label v-if="isAdmin" class="file-check">
+              <input type="checkbox" :checked="isSelected(f.name)" @change="toggleFile(f)" />
+            </label>
             <div class="file-index">{{ i + 1 }}</div>
 
             <div class="file-icon">{{ f.ext ? f.ext.toUpperCase() : 'FILE' }}</div>
@@ -112,6 +134,32 @@
     </el-dialog>
 
     <el-dialog
+      v-model="batchResultDialog"
+      title="批量移动结果"
+      width="480px"
+      class="del-dialog"
+      append-to-body
+    >
+      <div v-if="batchResult" class="batch-result">
+        <p class="del-title">
+          目标目录：{{ batchResult.dir_name || '未分类' }}；
+          成功移动 {{ batchResult.moved }} 个，已在目标目录 {{ batchResult.unchanged }} 个，失败
+          {{ batchResult.failed }} 个。
+        </p>
+        <ul v-if="batchResult.results.some(r => !r.ok)" class="batch-fails">
+          <li v-for="r in batchResult.results.filter(r => !r.ok)" :key="r.name">
+            <b>{{ r.name }}</b>：{{ r.error }}
+          </li>
+        </ul>
+      </div>
+      <template #footer>
+        <div class="del-actions">
+          <button class="btn primary solid" @click="batchResultDialog = false">知道了</button>
+        </div>
+      </template>
+    </el-dialog>
+
+    <el-dialog
       v-model="delDialog"
       title="删除文件"
       width="480px"
@@ -151,7 +199,8 @@ import {
   createFileDir,
   renameFileDir,
   deleteFileDir,
-  updateFile
+  updateFile,
+  batchMoveFiles
 } from '../api'
 import { isAdmin } from '../composables/auth'
 import { ElMessage, ElMessageBox } from 'element-plus'
@@ -162,6 +211,12 @@ const files = ref([])
 const dirs = ref([])
 const sourceCounts = ref({})
 const collapsed = reactive({})
+
+const selectedNames = ref([])
+const batchDirId = ref(0)
+const batchRunning = ref(false)
+const batchResult = ref(null)
+const batchResultDialog = ref(false)
 
 const delDialog = ref(false)
 const delTarget = ref(null)
@@ -234,6 +289,8 @@ const load = async () => {
   try {
     const { data } = await getFiles()
     files.value = data
+    const alive = new Set(data.map(f => f.name))
+    selectedNames.value = selectedNames.value.filter(name => alive.has(name))
   } catch {
     ElMessage.warning('资料文件加载失败')
   }
@@ -266,8 +323,50 @@ const reloadAll = async () => {
   loadSourceCounts()
 }
 
-const openEdit = (row) => {
-  editTarget.value = row
+const isSelected = (name) => selectedNames.value.includes(name)
+
+const toggleFile = (file) => {
+  if (isSelected(file.name)) {
+    selectedNames.value = selectedNames.value.filter(name => name !== file.name)
+  } else {
+    selectedNames.value = [...selectedNames.value, file.name]
+  }
+}
+
+const clearSelection = () => {
+  selectedNames.value = []
+}
+
+const isGroupAllSelected = (group) =>
+  group.files.length > 0 && group.files.every(file => isSelected(file.name))
+
+const toggleGroupSelection = (group) => {
+  const next = new Set(selectedNames.value)
+  const all = isGroupAllSelected(group)
+  group.files.forEach((file) => {
+    if (all) next.delete(file.name)
+    else next.add(file.name)
+  })
+  selectedNames.value = Array.from(next)
+}
+
+const runBatchMove = async () => {
+  if (!selectedNames.value.length) return
+  batchRunning.value = true
+  try {
+    const { data } = await batchMoveFiles(selectedNames.value, batchDirId.value)
+    batchResult.value = data
+    batchResultDialog.value = true
+    selectedNames.value = []
+    await reloadAll()
+  } catch (err) {
+    ElMessage.error(errorText(err, '批量移动失败'))
+  } finally {
+    batchRunning.value = false
+  }
+}
+
+const openEdit = (row) => {  editTarget.value = row
   editDirId.value = row.dir_id || UNCLASSIFIED
   editName.value = row.name
   editError.value = ''
@@ -431,11 +530,46 @@ onMounted(() => {
 .dir-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 10px;
   padding: 0 4px 8px;
   border-bottom: 1px solid var(--soft);
   margin-bottom: 10px;
+}
+
+.group-check {
+  display: flex;
+  align-items: center;
+}
+
+.group-check input,
+.file-check input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.batch-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: var(--accent-soft);
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+}
+
+.batch-count {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.batch-select {
+  width: 180px;
 }
 
 .dir-toggle {
@@ -475,6 +609,7 @@ onMounted(() => {
 .dir-ops {
   display: flex;
   gap: 12px;
+  margin-left: auto;
 }
 
 .lnk {
@@ -519,6 +654,17 @@ onMounted(() => {
   border-color: var(--edge);
   box-shadow: var(--shadow);
   transform: translateY(-1px);
+}
+
+.file-card.with-check {
+  grid-template-columns: 20px 22px 46px 1fr auto;
+}
+
+.file-check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
 }
 
 .file-index {
@@ -637,6 +783,16 @@ onMounted(() => {
   gap: 10px;
 }
 
+.batch-result .batch-fails {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  max-height: 240px;
+  overflow: auto;
+  font-size: 12px;
+  color: #c94f4f;
+  line-height: 1.8;
+}
+
 .form-body {
   display: flex;
   flex-direction: column;
@@ -721,6 +877,22 @@ onMounted(() => {
       'icon info'
       'actions actions';
     row-gap: 10px;
+  }
+
+  .file-card.with-check {
+    grid-template-columns: 20px 46px 1fr;
+    grid-template-areas:
+      'check icon info'
+      'actions actions actions';
+  }
+
+  .file-check {
+    grid-area: check;
+  }
+
+  .batch-bar .batch-select,
+  .batch-bar .btn {
+    flex: 1 1 auto;
   }
 
   .file-index {

@@ -16,7 +16,7 @@ from .. import config, crud
 from ..database import get_db
 from ..deps import require_admin
 from ..models import SourceFile, User
-from ..schemas import FileDirIn, FileUpdateIn
+from ..schemas import FileBatchMoveIn, FileDirIn, FileUpdateIn
 from ..services import file_names
 from ..services.audit import log_audit
 
@@ -259,6 +259,136 @@ def check_name(
         "normalized_name": normalized,
         "suggested_name": file_names.suggest_file_name(normalized, taken),
         "existing": existing,
+    }
+
+
+@router.post("/batch-move")
+def batch_move(
+    payload: FileBatchMoveIn,
+    request: Request,
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
+):
+    """移动一批文件到同一个目录；逐条返回结果，部分失败不影响其余文件。"""
+    names: list[str] = []
+    seen: set[str] = set()
+    for raw in payload.names:
+        name = (raw or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        names.append(name)
+    if not names:
+        raise HTTPException(status_code=400, detail="请至少选择一个文件")
+    if len(names) > 200:
+        raise HTTPException(status_code=400, detail="单次最多移动 200 个文件")
+
+    dir_row = crud.get_file_dir(db, payload.dir_id) if payload.dir_id else None
+    if payload.dir_id and dir_row is None:
+        raise HTTPException(status_code=404, detail="目标目录不存在")
+    dir_id = payload.dir_id or 0
+    dir_name = dir_row.name if dir_row else "未分类"
+
+    disk = _disk_names()
+    results: list[dict] = []
+    moved = unchanged = 0
+    for name in names:
+        if name not in disk:
+            results.append(
+                {
+                    "name": name,
+                    "ok": False,
+                    "moved": False,
+                    "dir_id": None,
+                    "dir_name": "",
+                    "error": "文件不存在，可能已被删除或改名",
+                }
+            )
+            continue
+        try:
+            if not os.path.isfile(os.path.join(config.FILES_DIR, name)):
+                raise FileNotFoundError(name)
+            record = crud.get_source_file(db, name) or _register_disk_file(db, name, admin)
+            if (record.dir_id or 0) == dir_id:
+                db.commit()
+                unchanged += 1
+                results.append(
+                    {
+                        "name": name,
+                        "ok": True,
+                        "moved": False,
+                        "dir_id": dir_id,
+                        "dir_name": dir_name,
+                        "error": "",
+                    }
+                )
+                continue
+            record.dir_id = dir_id
+            db.commit()
+            moved += 1
+            results.append(
+                {
+                    "name": name,
+                    "ok": True,
+                    "moved": True,
+                    "dir_id": dir_id,
+                    "dir_name": dir_name,
+                    "error": "",
+                }
+            )
+        except FileNotFoundError:
+            db.rollback()
+            results.append(
+                {
+                    "name": name,
+                    "ok": False,
+                    "moved": False,
+                    "dir_id": None,
+                    "dir_name": "",
+                    "error": "文件不存在，可能已被删除或改名",
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - 单个文件失败不能影响整批
+            db.rollback()
+            results.append(
+                {
+                    "name": name,
+                    "ok": False,
+                    "moved": False,
+                    "dir_id": None,
+                    "dir_name": "",
+                    "error": f"移动失败：{type(exc).__name__}",
+                }
+            )
+
+    failed = len(names) - moved - unchanged
+    log_audit(
+        db,
+        admin,
+        "file.batch_move",
+        "file",
+        None,
+        None,
+        {
+            "to_dir": dir_id,
+            "to_dir_name": dir_name,
+            "names": names,
+            "moved": moved,
+            "unchanged": unchanged,
+            "failed": failed,
+        },
+        request,
+    )
+    db.commit()
+    return {
+        "dir_id": dir_id,
+        "dir_name": dir_name,
+        "total": len(names),
+        "moved": moved,
+        "unchanged": unchanged,
+        "failed": failed,
+        "skipped_duplicates": len(payload.names) - len(names),
+        "results": results,
     }
 
 

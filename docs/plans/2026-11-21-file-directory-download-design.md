@@ -504,6 +504,46 @@ dir_id = Column(Integer, nullable=False, default=0, index=True)  # 0 = 未分类
 
 ---
 
+## 10. 批量移动（后续增量）
+
+页面多选后一次性移动到目标目录，沿用单文件口径：逻辑目录、移动不改磁盘、仅管理员、审计。
+
+**接口**：`POST /api/files/batch-move`
+
+```json
+{ "names": ["List 19.pdf", "List 20.pdf"], "dir_id": 3 }
+```
+
+响应逐条给结果，HTTP 200 表示请求已被处理（不代表每个文件都成功）：
+
+```json
+{
+  "dir_id": 3, "dir_name": "2024 秋季", "total": 2,
+  "moved": 1, "unchanged": 1, "failed": 0, "skipped_duplicates": 0,
+  "results": [
+    { "name": "List 19.pdf", "ok": true, "moved": true, "dir_id": 3, "dir_name": "2024 秋季", "error": "" },
+    { "name": "List 20.pdf", "ok": true, "moved": false, "dir_id": 3, "dir_name": "2024 秋季", "error": "" }
+  ]
+}
+```
+
+**边界处理**
+
+| 情况 | 行为 |
+|---|---|
+| 批内重复选中同一文件 | 去重后只处理一次，`skipped_duplicates` 计数 |
+| `names` 为空 / 超过 200 条 | 400，整批不执行 |
+| 目标目录不存在或已被删除 | 404，整批不执行、不改任何行 |
+| 单个文件已被删除或改名 | 该项 `ok=false`，`error` 说明"不存在，可能已被删除或改名"，其余文件继续 |
+| 文件已在目标目录 | `ok=true`、`moved=false`，计入 `unchanged`，幂等 |
+| 单个文件处理异常 | 该项 `ok=false`，`error` 为异常类型，其余文件继续；每项独立提交，互不回滚 |
+| 非管理员 | 403（`require_admin`） |
+| 审计 | 单条 `file.batch_move`，记录目标目录、文件名清单与 moved/unchanged/failed 计数 |
+
+**页面用法**：管理员在文件下载页勾选文件（或点分组标题左侧复选框全选该组）→ 顶部批量条选择目标目录（含「未分类」）→「移动到」→ 弹窗显示成功 / 已在目标目录 / 失败明细。非管理员不显示复选框与批量条，体验与改动前一致。
+
+---
+
 ## 附录 A：接口变更一览
 
 | 方法 | 路径 | 状态 | 权限 |
@@ -515,6 +555,7 @@ dir_id = Column(Integer, nullable=False, default=0, index=True)  # 0 = 未分类
 | DELETE | `/api/files/dirs/{id}` | 新增 | admin |
 | GET | `/api/files/name-check` | 新增 | admin（可放宽为 staff） |
 | PATCH | `/api/files/{name}` | 新增 | admin |
+| POST | `/api/files/batch-move` | 新增（逐条结果） | admin |
 | DELETE | `/api/files/{name}` | 不变（detail 补 `dir_id`） | admin |
 | POST | `/api/import/pdf/preview` | 改（`dir_id`、冲突字段） | admin |
 | POST | `/api/import/pdf/commit` | 改（`dir_id`、`overwrite_existing`、冲突 409） | admin |
@@ -522,7 +563,6 @@ dir_id = Column(Integer, nullable=False, default=0, index=True)  # 0 = 未分类
 > 错误码（`FILE_NAME_TAKEN` 等）只是文档内的语义标签；接口沿用项目现有风格，统一返回 `{"detail": "中文提示"}`，前端直接展示 `detail`。
 
 ## 附录 B：涉及文件
-
 - 后端：`backend/app/models.py`、`backend/app/database.py`、`backend/app/crud.py`、`backend/app/routers/files.py`、`backend/app/routers/import_pdf.py`、`backend/app/schemas.py`
 - 前端：`frontend/src/views/Files.vue`、`frontend/src/views/Admin.vue`、`frontend/src/api/index.js`
 - 文档/配置：`README.md`（文件下载与导入说明）；路径 A 下 `.gitignore`、`deploy.*` **不需要改动**

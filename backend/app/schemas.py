@@ -289,6 +289,11 @@ class FileUpdateIn(BaseModel):
     new_name: Optional[str] = None
 
 
+class FileBatchMoveIn(BaseModel):
+    names: list[str]
+    dir_id: int = 0
+
+
 class RootsParseIn(BaseModel):
     word: str
     provider: str = "auto"  # auto | builtin | local

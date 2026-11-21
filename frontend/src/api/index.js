@@ -205,6 +205,9 @@ export const deleteFileDir = (id) =>
 export const updateFile = (name, data) =>
   api.patch(`/files/${encodeURIComponent(name)}`, data)
 
+export const batchMoveFiles = (names, dirId) =>
+  api.post('/files/batch-move', { names, dir_id: dirId })
+
 export const checkFileName = (name) =>
   api.get('/files/name-check', { params: { name } })
 
