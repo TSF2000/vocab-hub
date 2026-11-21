@@ -187,6 +187,18 @@ fi
 # requirements.txt 已包含，这里显式安装一次，确保旧部署升级后一定能运行数据导入。
 "$APP_DIR/backend/.venv/bin/python" -m pip install --quiet "SQLAlchemy>=2.0.0" "PyMySQL>=1.1.0" "python-dotenv>=1.0.0"
 
+# ---------- 数据库预检 ----------
+
+log "检查数据库配置（MySQL 自动建库 / 字符集校验）"
+(
+    if [ -f "$ENV_FILE" ]; then
+        set -a
+        . "$ENV_FILE"
+        set +a
+    fi
+    "$APP_DIR/backend/.venv/bin/python" "$APP_DIR/backend/scripts/prepare_db.py"
+) || die "数据库预检失败。请按上方提示修复 MySQL 服务、账号权限或 $ENV_FILE 中的 VOCAB_DB_URL"
+
 # ---------- 前端构建 ----------
 
 log "构建前端"
@@ -214,18 +226,6 @@ else
         || warn "词典库构建失败，应用可以启动，但词典查询与自动补全为空。联网后重试：$APP_DIR/backend/.venv/bin/python $APP_DIR/backend/scripts/build_dict.py"
 fi
 
-# ---------- 数据库预检 ----------
-
-log "检查数据库配置（MySQL 自动建库 / 字符集校验）"
-(
-    if [ -f "$ENV_FILE" ]; then
-        set -a
-        . "$ENV_FILE"
-        set +a
-    fi
-    "$APP_DIR/backend/.venv/bin/python" "$APP_DIR/backend/scripts/prepare_db.py"
-) || die "数据库预检失败。请按上方提示修复 MySQL 服务、账号权限或 $ENV_FILE 中的 VOCAB_DB_URL"
-
 # ---------- 数据迁移 ----------
 
 log "迁移 SQLite 数据到 MySQL（全新环境自动跳过）"
@@ -250,6 +250,16 @@ log "初始化数据库结构（幂等迁移、引导账号与词表）"
     export TZ=Asia/Shanghai
     "$APP_DIR/backend/.venv/bin/python" "$APP_DIR/backend/scripts/init_db.py"
 ) || die "数据库初始化失败。请查看上方可读错误，修复后重新执行 deploy.sh"
+
+log "校验关键表与新增字段"
+(
+    if [ -f "$ENV_FILE" ]; then
+        set -a
+        . "$ENV_FILE"
+        set +a
+    fi
+    "$APP_DIR/backend/.venv/bin/python" "$APP_DIR/backend/scripts/verify_schema.py"
+) || die "数据库结构校验失败：关键表或新增列缺失。请执行 $APP_DIR/backend/.venv/bin/python $APP_DIR/backend/scripts/init_db.py 后重试"
 
 log "预热音频与音标缓存"
 (
@@ -308,6 +318,14 @@ EOF
 
 systemctl daemon-reload
 systemctl enable "$SERVICE_NAME"
+
+if command -v ss >/dev/null 2>&1; then
+    if ss -ltn "sport = :$PORT" 2>/dev/null | grep -q LISTEN && ! systemctl is-active --quiet "$SERVICE_NAME"; then
+        ss -ltnp "sport = :$PORT" 2>/dev/null || true
+        die "端口 $PORT 已被其他进程占用，且 $SERVICE_NAME 未运行。请先停止占用进程，或使用 PORT 环境变量指定其他端口。"
+    fi
+fi
+
 systemctl restart "$SERVICE_NAME"
 
 # ---------- 健康检查 ----------
@@ -325,7 +343,8 @@ done
 if [ "$READY" -eq 1 ]; then
     log "部署完成"
 else
-    warn "服务未在 40 秒内响应，请查看日志：journalctl -u ${SERVICE_NAME} -n 100 --no-pager"
+    systemctl status "$SERVICE_NAME" --no-pager -l || true
+    die "服务未在 40 秒内响应。请查看日志：journalctl -u ${SERVICE_NAME} -n 100 --no-pager"
 fi
 
 cat <<EOF

@@ -12,7 +12,23 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+def _ensure_database() -> int:
+    """Create the MySQL database first when it does not exist yet."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        from prepare_db import main as prepare_main
+    except Exception as exc:  # noqa: BLE001
+        print(f"[错误] 无法加载数据库预检脚本：{type(exc).__name__}: {exc}")
+        return 2
+    return prepare_main()
+
+
 def main() -> int:
+    code = _ensure_database()
+    if code != 0:
+        print("[提示] 数据库未就绪，已停止建表。请按上方提示修复后重试。")
+        return code
+
     try:
         from app.database import init_db
     except RuntimeError:

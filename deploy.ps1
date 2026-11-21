@@ -10,7 +10,11 @@ vocab-hub 一键拉取部署脚本（Windows，计划任务开机自启）
     .\deploy.ps1 -Port 8080
     .\deploy.ps1 -RepoUrl https://github.com/TSF2000/vocab-hub.git -Branch master -Dir C:\vocab-hub
 
-重复执行即完成更新：拉取代码 -> 安装依赖 -> 预检数据库 -> 构建前端 -> 构建词典 -> 迁移数据 -> 初始化表结构 -> 校验音频缓存 -> 预热 -> 重启服务。
+全新机器（已装 Python/Node/MySQL 并准备好数据库连接）可下载单文件后直接执行：
+    powershell -ExecutionPolicy Bypass -Command "iwr https://raw.githubusercontent.com/TSF2000/vocab-hub/master/deploy.ps1 -OutFile $env:TEMP\vocab-deploy.ps1; & $env:TEMP\vocab-deploy.ps1 -DbUrl 'mysql+pymysql://user:pass@127.0.0.1:3306/vocab_hub?charset=utf8mb4'"
+
+重复执行即完成更新：拉取代码 -> 安装依赖 -> 预检数据库（自动建库）-> 构建前端 -> 构建词典 -> 迁移数据 -> 初始化表结构（补列/回填）-> 校验表结构 -> 校验音频缓存 -> 预热 -> 重启服务。
+停旧服务被安排在最后一步，前面的构建与迁移不会造成整段停机；服务日志写入 backend\logs。
 backend\data、backend\audio 不在 git 中，更新不会覆盖数据库、资料和音频缓存。
 用 -DbUrl 或 VOCAB_DB_URL 指定 MySQL；脚本会写入 backend\.env 并自动建库，连接失败时中止而不会静默回退 SQLite。
 词典库 backend\data\dict.db 首次部署自动下载 ECDICT/CMUdict 并构建（约 100 MB）；加 -SkipDictBuild 可跳过。
@@ -43,6 +47,24 @@ function Write-Warn([string]$Message) {
 function Fail([string]$Message) {
     Write-Host "[错误] $Message" -ForegroundColor Red
     exit 1
+}
+
+function Get-BackendDbUrl([string]$BackendDir) {
+    $envFile = Join-Path $BackendDir ".env"
+    if (-not (Test-Path $envFile)) { return "" }
+    foreach ($line in (Get-Content -Path $envFile -Encoding UTF8)) {
+        if ($line -match '^\s*VOCAB_DB_URL\s*=\s*(.*)$') {
+            $value = $matches[1].Trim()
+            if ($value.StartsWith('"') -and $value.EndsWith('"')) {
+                $value = $value.Substring(1, $value.Length - 2)
+            }
+            elseif ($value.StartsWith("'") -and $value.EndsWith("'")) {
+                $value = $value.Substring(1, $value.Length - 2)
+            }
+            return $value
+        }
+    }
+    return ""
 }
 
 function Set-BackendDbUrl([string]$BackendDir, [string]$DatabaseUrl) {
@@ -78,10 +100,18 @@ if ($RunOnly) {
     if (-not (Test-Path $pythonExe)) {
         Fail "虚拟环境不存在，请先执行 deploy.ps1 完成部署：$pythonExe"
     }
-    Set-Location $backend
+    $logDir = Join-Path $backend "logs"
+    New-Item -ItemType Directory -Path $logDir -Force | Out-Null
+    $stdoutLog = Join-Path $logDir "server.out.log"
+    $stderrLog = Join-Path $logDir "server.err.log"
     $env:TZ = "Asia/Shanghai"
-    & $pythonExe -m uvicorn app.main:app --host 0.0.0.0 --port $Port
-    exit
+    # 前台等待子进程，计划任务保持运行；输出落盘便于健康检查失败时排查
+    $proc = Start-Process -FilePath $pythonExe `
+        -ArgumentList @("-m", "uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "$Port") `
+        -WorkingDirectory $backend -NoNewWindow -PassThru `
+        -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
+    $proc.WaitForExit()
+    exit $proc.ExitCode
 }
 
 # ---------- 基本检查 ----------
@@ -121,16 +151,43 @@ function Ensure-Tool([string]$Command, [string]$PackageId, [string]$DisplayName,
 Ensure-Tool -Command "git" -PackageId "Git.Git" -DisplayName "Git" -Hint "https://git-scm.com/download/win"
 Ensure-Tool -Command "python" -PackageId "Python.Python.3.12" -DisplayName "Python 3.10+" -Hint "https://www.python.org/downloads/windows/"
 Ensure-Tool -Command "npm.cmd" -PackageId "OpenJS.NodeJS.LTS" -DisplayName "Node.js 18+" -Hint "https://nodejs.org/zh-cn/download"
+Ensure-Tool -Command "node" -PackageId "OpenJS.NodeJS.LTS" -DisplayName "Node.js 18+" -Hint "https://nodejs.org/zh-cn/download"
+
+$pythonVersion = & python -c "import sys; print(sys.version_info[0] * 100 + sys.version_info[1])"
+if ($LASTEXITCODE -ne 0 -or -not $pythonVersion -or [int]$pythonVersion -lt 310) {
+    Fail "需要 Python 3.10 及以上，当前版本：$(& python -V 2>&1)"
+}
+$nodeVersion = (& node -v 2>$null)
+if (-not $nodeVersion -or [int](($nodeVersion.TrimStart('v') -split '\.')[0]) -lt 18) {
+    Fail "需要 Node.js 18 及以上，当前版本：$nodeVersion"
+}
 
 # ---------- 停掉旧服务 ----------
 
-if (Get-ScheduledTask -TaskName $ServiceName -ErrorAction SilentlyContinue) {
-    Write-Step "停止旧服务"
-    Stop-ScheduledTask -TaskName $ServiceName -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 2
-    Get-CimInstance Win32_Process -Filter "Name = 'python.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -like "*uvicorn app.main:app*" } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+function Stop-ServiceOnPort([int]$ListenPort, [string]$TaskName) {
+    if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) {
+        Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+    }
+    for ($i = 0; $i -lt 10; $i++) {
+        $listeners = @(Get-NetTCPConnection -LocalPort $ListenPort -State Listen -ErrorAction SilentlyContinue)
+        if (-not $listeners) { return }
+        foreach ($listener in $listeners) {
+            if ($listener.OwningProcess -eq $PID) { continue }
+            $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.OwningProcess)" -ErrorAction SilentlyContinue
+            $commandLine = if ($proc) { [string]$proc.CommandLine } else { "" }
+            if ($commandLine -match 'uvicorn\s+app\.main:app') {
+                Stop-Process -Id $listener.OwningProcess -Force -ErrorAction SilentlyContinue
+            }
+            else {
+                Fail "端口 $ListenPort 被其他进程占用（PID $($listener.OwningProcess)）：$commandLine。请先停止该进程，或使用 -Port 指定其他端口。"
+            }
+        }
+        Start-Sleep -Seconds 1
+    }
+    if (Get-NetTCPConnection -LocalPort $ListenPort -State Listen -ErrorAction SilentlyContinue) {
+        Fail "端口 $ListenPort 仍被占用，服务无法启动。请停止占用进程后重试。"
+    }
 }
 
 # ---------- 拉取代码 ----------
@@ -169,7 +226,14 @@ New-Item -ItemType Directory -Path (Join-Path $backend "data"), (Join-Path $back
 # ---------- 数据库连接配置 ----------
 
 $databaseUrl = if ($DbUrl) { $DbUrl } else { $env:VOCAB_DB_URL }
+if (-not $databaseUrl) {
+    $databaseUrl = Get-BackendDbUrl -BackendDir $backend
+    if ($databaseUrl) {
+        Write-Host "[配置] 沿用 backend\.env 中已有的 VOCAB_DB_URL（密码不会显示）" -ForegroundColor Cyan
+    }
+}
 if ($databaseUrl) {
+    $env:VOCAB_DB_URL = $databaseUrl
     Set-BackendDbUrl -BackendDir $backend -DatabaseUrl $databaseUrl
 }
 else {
@@ -200,6 +264,21 @@ if ($LASTEXITCODE -ne 0) { Fail "Python 依赖安装失败" }
 & $pythonExe -m pip install --quiet "SQLAlchemy>=2.0.0" "PyMySQL>=1.1.0" "python-dotenv>=1.0.0"
 if ($LASTEXITCODE -ne 0) { Fail "数据脚本依赖安装失败" }
 
+# ---------- 数据库预检 ----------
+
+Write-Step "检查数据库配置（MySQL 自动建库 / 字符集校验）"
+Push-Location $backend
+try {
+    $env:TZ = "Asia/Shanghai"
+    & $pythonExe "scripts\prepare_db.py"
+    if ($LASTEXITCODE -ne 0) {
+        Fail "数据库预检失败。请按上方提示修复 MySQL 服务、账号权限或 backend\.env 中的 VOCAB_DB_URL 后重试"
+    }
+}
+finally {
+    Pop-Location
+}
+
 # ---------- 前端构建 ----------
 
 Write-Step "构建前端"
@@ -222,21 +301,6 @@ if (Test-Path (Join-Path $backend "dist")) {
     Remove-Item -Recurse -Force (Join-Path $backend "dist")
 }
 Copy-Item -Recurse (Join-Path $frontend "dist") (Join-Path $backend "dist")
-
-# ---------- 数据库预检 ----------
-
-Write-Step "检查数据库配置（MySQL 自动建库 / 字符集校验）"
-Push-Location $backend
-try {
-    $env:TZ = "Asia/Shanghai"
-    & $pythonExe "scripts\prepare_db.py"
-    if ($LASTEXITCODE -ne 0) {
-        Fail "数据库预检失败。请按上方提示修复 MySQL 服务、账号权限或 backend\.env 中的 VOCAB_DB_URL 后重试"
-    }
-}
-finally {
-    Pop-Location
-}
 
 # ---------- 词典库 ----------
 
@@ -281,6 +345,18 @@ try {
     & $pythonExe "scripts\init_db.py"
     if ($LASTEXITCODE -ne 0) {
         Fail "数据库初始化失败。请查看上方可读错误，修复后重新执行 deploy.ps1"
+    }
+}
+finally {
+    Pop-Location
+}
+
+Write-Step "校验关键表与新增字段"
+Push-Location $backend
+try {
+    & $pythonExe "scripts\verify_schema.py"
+    if ($LASTEXITCODE -ne 0) {
+        Fail "数据库结构校验失败：关键表或新增列缺失。请执行 backend\.venv\Scripts\python.exe scripts\init_db.py 后重试"
     }
 }
 finally {
@@ -338,6 +414,9 @@ $settings = New-ScheduledTaskSettingsSet `
     -RestartCount 3 `
     -RestartInterval (New-TimeSpan -Minutes 1) `
     -ExecutionTimeLimit ([TimeSpan]::Zero)
+Write-Step "停止旧服务并释放端口 $Port（尽量缩短停机）"
+Stop-ServiceOnPort -ListenPort $Port -TaskName $ServiceName
+
 Register-ScheduledTask -TaskName $ServiceName -Action $action -Trigger $trigger `
     -Settings $settings -User "SYSTEM" -RunLevel Highest -Force | Out-Null
 
@@ -364,7 +443,11 @@ if ($ready) {
     Write-Step "部署完成"
 }
 else {
-    Write-Warn "服务未在 40 秒内响应，请检查任务状态：Get-ScheduledTask -TaskName $ServiceName"
+    $taskInfo = Get-ScheduledTaskInfo -TaskName $ServiceName -ErrorAction SilentlyContinue
+    if ($taskInfo) {
+        Write-Host "[诊断] 计划任务状态：$($taskInfo.LastTaskResult)" -ForegroundColor Yellow
+    }
+    Fail "服务未在 40 秒内响应。请查看日志：$backend\logs\server.err.log，并执行 Get-ScheduledTask -TaskName $ServiceName 检查任务状态"
 }
 
 $ip = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
@@ -377,6 +460,7 @@ Write-Host "访问地址: http://${ip}:$Port"
 Write-Host "安装目录: $appDir"
 Write-Host "数据文件: $appDir\backend\data\vocab.db"
 Write-Host "音频缓存: $appDir\backend\audio\word"
+Write-Host "服务日志: $appDir\backend\logs\server.out.log / server.err.log"
 Write-Host ""
 Write-Host "常用命令:"
 Write-Host "  Get-ScheduledTask -TaskName $ServiceName"
