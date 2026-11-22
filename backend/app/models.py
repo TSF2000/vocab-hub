@@ -533,3 +533,58 @@ class DailyReviewPlanItem(Base):
     last_wrong_at = Column(String(32), default="")
     selected_by = Column(String(8), default="rule")  # model | rule
 
+
+class GenerationTask(Base):
+    """One asynchronous model-generation job.
+
+    The table doubles as the queue: workers claim pending rows atomically.
+    ``execution_slot`` is a unique key (``roots#1`` / ``examples#1``) so at most
+    one task per content type can run at a time across every process.
+    """
+
+    __tablename__ = "generation_tasks"
+    __table_args__ = (
+        UniqueConstraint("active_key", name="uq_generation_active_key"),
+        UniqueConstraint("execution_slot", name="uq_generation_execution_slot"),
+        Index("ix_generation_tasks_type_status", "task_type", "status"),
+        Index("ix_generation_tasks_status_created", "status", "created_at"),
+        Index("ix_generation_tasks_parent", "parent_id"),
+        Index("ix_generation_tasks_cache", "cache_key"),
+        Index("ix_generation_tasks_lease", "status", "lease_until"),
+        _MYSQL,
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    task_type = Column(String(24), nullable=False, default="")
+    status = Column(String(12), nullable=False, default="pending", index=True)
+    # Only a running task holds a slot; terminal/queued rows keep NULL.
+    execution_slot = Column(String(24), nullable=True)
+    cancel_requested = Column(Integer, nullable=False, default=0)
+    parent_id = Column(Integer, nullable=True)
+    priority = Column(Integer, nullable=False, default=100)
+    subject_type = Column(String(16), default="word")  # word | text | batch
+    subject_id = Column(Integer, nullable=True)
+    subject_key = Column(String(191), default="")
+    cache_key = Column(String(191), nullable=False, default="")
+    active_key = Column(String(191), nullable=True)
+    provider = Column(String(16), default="auto")
+    prompt_version = Column(String(24), default="")
+    input_json = Column(Text, default="{}")
+    result_json = Column(Text, default="")
+    progress_total = Column(Integer, nullable=False, default=0)
+    progress_done = Column(Integer, nullable=False, default=0)
+    attempts = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=2)
+    next_run_at = Column(String(32), default="")
+    error_code = Column(String(32), default="")
+    error_message = Column(String(255), default="")
+    worker_id = Column(String(64), default="")
+    lease_until = Column(String(32), default="")
+    model_name = Column(String(128), default="")
+    model_base_url = Column(String(200), default="")
+    created_by = Column(Integer, nullable=False, default=0)
+    created_at = Column(String(32), default="")
+    started_at = Column(String(32), default="")
+    finished_at = Column(String(32), default="")
+    updated_at = Column(String(32), default="")
+

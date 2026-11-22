@@ -1,5 +1,15 @@
 <template>
   <div class="roots-card" @click.stop>
+    <GenerationStatus
+      v-if="status && status !== 'succeeded'"
+      class="card-gen"
+      :status="status"
+      :error-code="errorCode"
+      :error-message="errorMessage"
+      :queue-position="queuePosition"
+      type-label="词根"
+      @retry="$emit('retry')"
+    />
     <template v-if="parts.length">
       <div class="parts">
         <div v-for="(part, i) in parts" :key="`${part.type}-${part.text}-${i}`" class="part">
@@ -46,13 +56,20 @@
 <script setup>
 import { ref } from 'vue'
 import { searchWords } from '../api'
+import GenerationStatus from './GenerationStatus.vue'
 
 const props = defineProps({
   parts: { type: Array, default: () => [] },
   explanation: { type: String, default: '' },
   kin: { type: Array, default: () => [] },
-  rawRoots: { type: String, default: '' }
+  rawRoots: { type: String, default: '' },
+  status: { type: String, default: '' },
+  errorCode: { type: String, default: '' },
+  errorMessage: { type: String, default: '' },
+  queuePosition: { type: Number, default: 0 }
 })
+
+defineEmits(['retry'])
 
 const TYPE_LABELS = { prefix: '前缀', root: '词根', suffix: '后缀' }
 const cache = new Map()
@@ -116,6 +133,10 @@ const showKin = async (word) => {
   border-radius: 10px;
   background: var(--accent-soft);
   cursor: default;
+}
+
+.card-gen {
+  margin-bottom: 6px;
 }
 
 .parts {

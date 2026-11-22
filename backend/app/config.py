@@ -87,3 +87,39 @@ ACCESS_LOG_RETENTION_DAYS = int(os.environ.get("VOCAB_ACCESS_LOG_RETENTION_DAYS"
 ACCESS_LOG_QUEUE_SIZE = int(os.environ.get("VOCAB_ACCESS_LOG_QUEUE_SIZE", "5000"))
 ACCESS_LOG_BATCH_SIZE = int(os.environ.get("VOCAB_ACCESS_LOG_BATCH_SIZE", "200"))
 ACCESS_LOG_FLUSH_SECONDS = float(os.environ.get("VOCAB_ACCESS_LOG_FLUSH_SECONDS", "2"))
+
+
+def _int_env(name: str, default: int, minimum: int = 0) -> int:
+    """Read an integer env var; invalid values fall back instead of crashing."""
+    try:
+        value = int(os.environ.get(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+    return value if value >= minimum else default
+
+
+# Async content generation (see docs/plans/async-generation-v1/spec.md)
+_generation_executor = os.environ.get("VOCAB_GENERATION_EXECUTOR", "inline").strip().lower()
+GENERATION_EXECUTOR = (
+    _generation_executor if _generation_executor in ("inline", "external", "off") else "inline"
+)
+GENERATION_TYPE_CONCURRENCY_ROOTS = _int_env("VOCAB_GENERATION_TYPE_CONCURRENCY_ROOTS", 1, 1)
+GENERATION_TYPE_CONCURRENCY_EXAMPLES = _int_env(
+    "VOCAB_GENERATION_TYPE_CONCURRENCY_EXAMPLES", 1, 1
+)
+# 0 keeps every type at a single execution slot; set to 1 only to allow more.
+GENERATION_ALLOW_MULTI = _int_env("VOCAB_GENERATION_ALLOW_MULTI", 0)
+GENERATION_ROOTS_TIMEOUT = _int_env("VOCAB_GENERATION_ROOTS_TIMEOUT", 60, 1)
+GENERATION_EXAMPLES_TIMEOUT = _int_env("VOCAB_GENERATION_EXAMPLES_TIMEOUT", 45, 1)
+GENERATION_LEASE_GRACE = _int_env("VOCAB_GENERATION_LEASE_GRACE", 60, 1)
+GENERATION_HEARTBEAT = _int_env("VOCAB_GENERATION_HEARTBEAT", 20, 1)
+GENERATION_RECLAIM_INTERVAL = _int_env("VOCAB_GENERATION_RECLAIM_INTERVAL", 30, 1)
+GENERATION_CIRCUIT_FAILURES = _int_env("VOCAB_GENERATION_CIRCUIT_FAILURES", 3, 1)
+GENERATION_CIRCUIT_COOLDOWN = _int_env("VOCAB_GENERATION_CIRCUIT_COOLDOWN", 120, 1)
+GENERATION_BATCH_LIMIT = _int_env("VOCAB_GENERATION_BATCH_LIMIT", 500, 1)
+GENERATION_MAX_BATCHES_PER_ADMIN = _int_env("VOCAB_GENERATION_MAX_BATCHES_PER_ADMIN", 2, 1)
+GENERATION_RETENTION_FAILED_DAYS = _int_env("VOCAB_GENERATION_RETENTION_FAILED_DAYS", 90, 1)
+GENERATION_RETENTION_SUCCEEDED_DAYS = _int_env(
+    "VOCAB_GENERATION_RETENTION_SUCCEEDED_DAYS", 180, 1
+)
+GENERATION_QUEUE_AGING_SECONDS = _int_env("VOCAB_GENERATION_QUEUE_AGING_SECONDS", 600, 1)

@@ -181,6 +181,7 @@ class WordLookupOut(BaseModel):
     example_en: str = ""
     example_zh: str = ""
     example_hw: str = ""
+    tasks: list[dict] = []
 
 
 class QuizQuestion(BaseModel):

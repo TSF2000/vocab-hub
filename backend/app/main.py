@@ -30,6 +30,7 @@ from .routers import (
     daily_plan,
     dict as dict_router,
     settings as settings_router,
+    generation,
 )
 
 app = FastAPI(title="vocab-hub", version="1.0.0")
@@ -93,6 +94,23 @@ def _warn_missing_dict() -> None:
         )
 
 
+@app.on_event("startup")
+def _start_generation_executor() -> None:
+    from .services import generation_worker
+
+    try:
+        generation_worker.start_inline()
+    except Exception as exc:  # noqa: BLE001 - generation must not block startup
+        print(f"[generation] 执行器启动失败，API 仍可用：{exc}")
+
+
+@app.on_event("shutdown")
+def _stop_generation_executor() -> None:
+    from .services import generation_worker
+
+    generation_worker.stop_inline()
+
+
 @app.on_event("shutdown")
 def _flush_access_log() -> None:
     access_log.shutdown()
@@ -106,6 +124,7 @@ app.include_router(lessons.router)
 app.include_router(audit.router)
 app.include_router(daily_plan.router)
 app.include_router(settings_router.router)
+app.include_router(generation.router)
 app.include_router(practice.router)
 app.include_router(stats.router)
 app.include_router(lists.router)

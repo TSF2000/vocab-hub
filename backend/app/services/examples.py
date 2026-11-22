@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from .. import config
 from . import llm_settings
+from .model_errors import ModelError, from_exception
 
 YOUDao_URL = "https://dict.youdao.com/jsonapi"
 DICT_URL = "https://api.dictionaryapi.dev/api/v2/entries/en/{word}"
@@ -22,6 +23,7 @@ TIMEOUT = 10
 MAX_WORKERS = 4
 MIN_WORDS = 5
 TAG_RE = re.compile(r"<[^>]+>")
+PROMPT_VERSION = "examples-v1"
 
 _MODEL_CACHE: dict[str, str] = {}
 
@@ -189,6 +191,7 @@ def local_model_status() -> dict:
     ids = _lmstudio_models(base)
     return {
         "available": bool(ids),
+        "configured": llm_settings.is_configured(),
         "model": snap["model"] or (ids[0] if ids else ""),
         "base_url": base,
         "source": snap["source"],
@@ -260,3 +263,63 @@ def _lmstudio_pair(word: str, attempt: int = 0) -> dict:
     if attempt == 0:
         return _lmstudio_pair(word, 1)
     return {}
+
+
+def _lmstudio_pair_once(word: str, timeout: int | None = None) -> dict:
+    """One local-model attempt; failures raise ``ModelError``.
+
+    The async worker owns retries, so this function never retries internally.
+    """
+    base = llm_settings.base_url()
+    if not base:
+        raise ModelError("model_unconfigured")
+    model = _lmstudio_model_name(base)
+    if not model:
+        raise ModelError("model_unavailable")
+    prompt = (
+        f'Word: "{word}"\n'
+        "Write one natural English example sentence that uses this word "
+        "(or its inflected form). Then translate it into Simplified Chinese.\n"
+        'Reply with JSON only: {"en": "...", "zh": "..."}'
+    )
+    payload = {
+        "model": model,
+        "messages": [
+            {
+                "role": "system",
+                "content": "You are a bilingual learner dictionary. Reply with JSON only.",
+            },
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0.6,
+        "max_tokens": 800,
+        "stream": False,
+    }
+    try:
+        data = _http_json(
+            f"{base}/chat/completions",
+            payload,
+            timeout=timeout or config.LOCAL_LLM_TIMEOUT,
+        )
+    except ModelError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - map to a stable code
+        raise from_exception(exc) from exc
+
+    choices = (data or {}).get("choices") or []
+    content = ((choices[0] or {}).get("message") or {}).get("content") if choices else ""
+    obj = _extract_json(str(content or ""))
+    if not obj:
+        raise ModelError("invalid_json")
+    en = str(obj.get("en") or "").strip()
+    zh = str(obj.get("zh") or "").strip()
+    if not en or not zh:
+        raise ModelError("empty_result")
+    if not _is_complete(en, word):
+        raise ModelError("invalid_schema")
+    return {"en": en, "zh": zh}
+
+
+def fetch_example_local_once(word: str, timeout: int | None = None) -> dict:
+    """Public single-attempt entry used by the generation handlers."""
+    return _lmstudio_pair_once(word, timeout=timeout)

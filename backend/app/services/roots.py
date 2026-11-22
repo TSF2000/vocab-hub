@@ -10,10 +10,12 @@ import re
 from .. import config
 from . import llm_settings, root_dict
 from .dictionary import _extract_json, _http_json, _lmstudio_model_name
+from .model_errors import ModelError, from_exception
 
 TYPE_LABELS = {"prefix": "前缀", "root": "词根", "suffix": "后缀"}
 _TYPES = tuple(TYPE_LABELS)
 _KIN_SPLIT = re.compile(r"[,，;；\s]+")
+PROMPT_VERSION = "roots-v1"
 
 
 def _empty() -> dict:
@@ -233,13 +235,8 @@ def _normalize(data: dict, word: str, source: str) -> dict:
     }
 
 
-def fetch_roots_local(word: str, timeout: int | None = None) -> dict:
-    base = llm_settings.base_url()
-    model = _lmstudio_model_name(base)
-    if not model:
-        return _empty()
-
-    prompt = (
+def _roots_prompt(word: str) -> str:
+    return (
         f'Word: "{word}"\n'
         "Break the word into prefixes, roots and suffixes.\n"
         "Rules:\n"
@@ -254,6 +251,20 @@ def fetch_roots_local(word: str, timeout: int | None = None) -> dict:
         'Reply with JSON only: {"parts":[{"type":"prefix","text":"...",'
         '"meaning":"..."}],"explanation":"...","kin":["..."]}'
     )
+
+
+def fetch_roots_local_strict(word: str, timeout: int | None = None) -> dict:
+    """One local-model attempt that raises ``ModelError`` instead of hiding it.
+
+    The async worker relies on the error code to decide retry / skip / fail.
+    """
+    base = llm_settings.base_url()
+    if not base:
+        raise ModelError("model_unconfigured")
+    model = _lmstudio_model_name(base)
+    if not model:
+        raise ModelError("model_unavailable")
+
     payload = {
         "model": model,
         "messages": [
@@ -261,7 +272,7 @@ def fetch_roots_local(word: str, timeout: int | None = None) -> dict:
                 "role": "system",
                 "content": "You are an etymology dictionary. Reply with JSON only.",
             },
-            {"role": "user", "content": prompt},
+            {"role": "user", "content": _roots_prompt(word)},
         ],
         "temperature": 0.3,
         "max_tokens": 1600,
@@ -273,12 +284,33 @@ def fetch_roots_local(word: str, timeout: int | None = None) -> dict:
             payload,
             timeout=timeout or config.LOCAL_LLM_TIMEOUT,
         )
-    except Exception:  # noqa: BLE001 - server down / timeout
-        return _empty()
+    except ModelError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - map to a stable code
+        raise from_exception(exc) from exc
 
     choices = (data or {}).get("choices") or []
     content = ((choices[0] or {}).get("message") or {}).get("content") if choices else ""
-    return _normalize(_extract_json(str(content or "")), word, "local")
+    parsed = _extract_json(str(content or ""))
+    if not parsed:
+        raise ModelError("invalid_json")
+    normalized = _normalize(parsed, word, "local")
+    if not normalized["parts"]:
+        raise ModelError("empty_result")
+    return normalized
+
+
+def fetch_roots_local(word: str, timeout: int | None = None) -> dict:
+    """Legacy wrapper: failures still collapse to an empty result."""
+    try:
+        return fetch_roots_local_strict(word, timeout=timeout)
+    except ModelError:
+        return _empty()
+
+
+def roots_has_content(data: dict) -> bool:
+    return bool(isinstance(data, dict) and (data.get("parts") or []))
+
 
 
 def generate_roots(

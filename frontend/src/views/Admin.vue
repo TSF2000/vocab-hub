@@ -458,6 +458,21 @@
           </label>
         </div>
 
+        <div v-if="lookupTasks.length" class="lookup-tasks">
+          <div v-for="item in lookupTasks" :key="item.field" class="lookup-task">
+            <span class="lookup-label">{{ item.field === 'roots' ? '词根' : '例句' }}</span>
+            <GenerationStatus
+              :status="item.status"
+              :error-code="item.error_code"
+              :error-message="item.error_message"
+              :queue-position="item.queue_position"
+              :result="item.result"
+              :type-label="item.field === 'roots' ? '词根' : '例句'"
+              @retry="autoFill"
+            />
+          </div>
+        </div>
+
         <div class="field">
           <span class="field-head">
             <span>词根词缀</span>
@@ -473,6 +488,17 @@
             class="inp"
             placeholder="intestin-（肠）+ -al"
             @input="onRootsInput"
+          />
+          <GenerationStatus
+            v-if="rootsTask"
+            class="roots-gen"
+            :status="rootsTask.status"
+            :error-code="rootsTask.error_code"
+            :error-message="rootsTask.error_message"
+            :queue-position="rootsTask.queue_position"
+            :type-label="'词根'"
+            :retry-busy="generatingRoots"
+            @retry="generateRoots"
           />
         </div>
 
@@ -524,7 +550,7 @@
       class="fill-dialog"
       append-to-body
       :close-on-click-modal="false"
-      :show-close="!filling"
+      :show-close="true"
     >
       <div class="fill-body">
         <div class="fill-field">
@@ -602,21 +628,35 @@
           </div>
         </div>
 
+        <div v-if="fillTask" class="fill-gen">
+          <GenerationStatus
+            :status="fillTask.status"
+            :error-code="fillTask.error_code"
+            :error-message="fillTask.error_message"
+            :queue-position="fillTask.queue_position"
+            :progress="fillTask.progress"
+            :result="fillTask.result"
+            type-label="例句"
+            :retry-busy="filling"
+            @retry="runFill"
+          />
+        </div>
         <div v-if="filling" class="fill-progress">
           <div class="fill-bar"><i :style="{ width: fillPercent + '%' }"></i></div>
           <span>{{ fillStatus }}</span>
         </div>
         <div v-else-if="fillResult" class="fill-result">
-          成功 <b>{{ fillResult.filled }}</b> 条，其中 <b>{{ fillResult.translated }}</b> 条带中文，失败 {{ fillResult.failed }} 条
+          成功 <b>{{ fillResult.filled }}</b> 条，失败 {{ fillResult.failed }} 条
         </div>
       </div>
 
       <template #footer>
         <div class="dialog-actions">
           <span class="fill-note">{{ fillSummary }}</span>
-          <button class="btn" :disabled="filling" @click="fillDialog = false">关闭</button>
-          <button class="btn primary" :disabled="filling || !fillCount" @click="runFill">
-            {{ filling ? '处理中…' : '开始补例句' }}
+          <button class="btn" @click="fillDialog = false">关闭</button>
+          <button v-if="filling" class="btn danger" @click="cancelFill">取消任务</button>
+          <button v-else class="btn primary" :disabled="!fillCount" @click="runFill">
+            {{ fillTask && !fillTaskFinished ? '重新提交' : '开始补例句' }}
           </button>
         </div>
       </template>
@@ -629,7 +669,7 @@
       class="fill-dialog"
       append-to-body
       :close-on-click-modal="false"
-      :show-close="!rootsRunning"
+      :show-close="true"
     >
       <div class="fill-body">
         <div class="fill-field">
@@ -674,15 +714,28 @@
         </div>
 
         <div class="fill-hint">
-          每批 {{ rootsBatchSize }} 个单词；处理中点击「停止」会在当前批次结束后生效。
+          单次最多 500 个单词；关闭弹窗不会中断后台任务。
         </div>
 
+        <div v-if="rootsBatchTask" class="fill-gen">
+          <GenerationStatus
+            :status="rootsBatchTask.status"
+            :error-code="rootsBatchTask.error_code"
+            :error-message="rootsBatchTask.error_message"
+            :queue-position="rootsBatchTask.queue_position"
+            :progress="rootsBatchTask.progress"
+            :result="rootsBatchTask.result"
+            type-label="词根"
+            :retry-busy="rootsRunning"
+            @retry="runRootsFill"
+          />
+        </div>
         <div v-if="rootsRunning" class="fill-progress">
           <div class="fill-bar"><i :style="{ width: rootsPercent + '%' }"></i></div>
           <span>{{ rootsStatusText }}</span>
         </div>
         <div v-else-if="rootsResult" class="fill-result">
-          处理 {{ rootsResult.processed }} 个，成功 <b>{{ rootsResult.filled }}</b> 个，失败 {{ rootsResult.failed }} 个
+          成功 <b>{{ rootsResult.filled }}</b> 个，失败 {{ rootsResult.failed }} 个
         </div>
       </div>
 
@@ -693,10 +746,10 @@
               ? `当前筛选下有 ${rootsStats.missing} 个单词缺少结构化拆解`
               : `当前筛选下共 ${rootsStats.total} 个单词，已有拆解会被覆盖` }}
           </span>
-          <button class="btn" :disabled="rootsRunning" @click="rootsDialog = false">关闭</button>
-          <button v-if="rootsRunning" class="btn danger" @click="rootsStop = true">停止</button>
+          <button class="btn" @click="rootsDialog = false">关闭</button>
+          <button v-if="rootsRunning" class="btn danger" @click="cancelRootsFill">取消任务</button>
           <button v-else class="btn primary" :disabled="!rootsTarget" @click="runRootsFill">
-            {{ rootsResult ? '再次补全' : '开始补全' }}
+            {{ rootsBatchTask && !rootsTaskFinished ? '重新提交' : '开始补全' }}
           </button>
         </div>
       </template>
@@ -705,21 +758,22 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
 import {
   searchWords,
   createWord,
   updateWord,
   deleteWord,
   deleteWords,
-  fillExamples,
   getMissingExampleCount,
   getExampleStats,
   getLocalModelStatus,
   getSources,
   getRootsStats,
-  parseRoots,
-  fillRoots,
+  createGenerationTasks,
+  createGenerationBatch,
+  cancelGenerationBatch,
+  getGenerationTasks,
   previewPdf,
   commitPdf,
   getFileDirs,
@@ -729,6 +783,8 @@ import {
 } from '../api'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import WordRootsCard from '../components/WordRootsCard.vue'
+import GenerationStatus from '../components/GenerationStatus.vue'
+import { watchGenerationTask } from '../composables/generationTasks'
 
 const words = ref([])
 const total = ref(0)
@@ -810,6 +866,19 @@ const form = reactive(newForm())
 
 const lookupProvider = ref('api')
 const lookingUp = ref(false)
+const lookupTasks = ref([])
+
+const applyLookupResult = (field, result) => {
+  if (!result) return
+  if (field === 'examples') {
+    if (result.en) form.example_en = result.en
+    if (result.zh) form.example_zh = result.zh
+  } else if (field === 'roots' && result.parts?.length) {
+    const preservedKin = form.kin
+    applyRootsData(result)
+    if (!result.kin?.length) form.kin = preservedKin
+  }
+}
 
 const autoFill = async () => {
   const word = form.word.trim()
@@ -838,6 +907,36 @@ const autoFill = async () => {
     apply('example_hw', data.example_hw)
     if ((data.roots || '').trim() || (data.kin || '').trim()) {
       form.roots_data = emptyRootsData()
+    }
+    if (data.tasks?.length) {
+      lookupTasks.value = data.tasks
+        .filter(item => item.status !== 'succeeded' && item.task_id)
+        .map(item => ({ ...item }))
+      for (const item of data.tasks) {
+        if (item.status === 'succeeded') {
+          applyLookupResult(item.field, item.result)
+          continue
+        }
+        if (!item.task_id) continue
+        watchGenerationTask(item.task_id, {
+          onUpdate: (task) => {
+            const index = lookupTasks.value.findIndex(entry => entry.field === item.field)
+            if (index >= 0) lookupTasks.value[index] = { ...lookupTasks.value[index], ...task }
+            else lookupTasks.value.push({ ...item, ...task })
+          },
+          onFinish: (task) => {
+            const index = lookupTasks.value.findIndex(entry => entry.field === item.field)
+            if (task.status === 'succeeded') {
+              applyLookupResult(item.field, task.result)
+              if (index >= 0) lookupTasks.value.splice(index, 1)
+              ElMessage.success(`${item.field === 'roots' ? '词根' : '例句'}已生成并填充`)
+            } else if (index >= 0) {
+              lookupTasks.value[index] = { ...lookupTasks.value[index], ...task }
+            }
+          }
+        })
+        filled += 1
+      }
     }
     if (filled) {
       ElMessage.success(`已填充 ${filled} 个字段`)
@@ -935,8 +1034,6 @@ const clearExampleFields = () => {
 
 /* ---------------- structured roots ---------------- */
 
-const generatingRoots = ref(false)
-
 const rootsPreview = computed(() => ({
   parts: form.roots_data?.parts || [],
   explanation: form.roots_data?.explanation || '',
@@ -960,6 +1057,15 @@ const rootsTextFromParts = (parts) => (parts || []).map((part) => {
   return part.meaning ? `${formText}（${part.meaning}）` : formText
 }).filter(Boolean).join(' + ')
 
+const applyRootsData = (data) => {
+  form.roots_data = data
+  form.roots = rootsTextFromParts(data.parts || [])
+  form.kin = (data.kin || []).join(', ')
+}
+
+const rootsTask = ref(null)
+const generatingRoots = ref(false)
+
 const generateRoots = async () => {
   const word = form.word.trim()
   if (!word) {
@@ -968,20 +1074,54 @@ const generateRoots = async () => {
   }
   if (generatingRoots.value) return
   generatingRoots.value = true
+  rootsTask.value = { status: 'pending', queue_position: 1 }
   try {
-    const { data } = await parseRoots({ word, provider: 'auto' })
-    if (!data.parts?.length) {
-      ElMessage.warning('未生成有效拆解，可手动填写或换一个词')
+    const { data } = await createGenerationTasks({
+      type: 'roots',
+      targets: [{ word }],
+      provider: 'auto',
+      force: true
+    })
+    const item = data.tasks?.[0]
+    if (!item) {
+      generatingRoots.value = false
+      rootsTask.value = null
       return
     }
-    form.roots_data = data
-    form.roots = rootsTextFromParts(data.parts)
-    form.kin = (data.kin || []).join(', ')
-    ElMessage.success('已生成词根拆解')
-  } catch {
-    ElMessage.error('生成失败，请检查本地模型或网络')
-  } finally {
+    rootsTask.value = item
+    if (!item.id) {
+      generatingRoots.value = false
+      if (item.result?.parts) {
+        applyRootsData(item.result)
+        ElMessage.success('已生成词根拆解')
+      } else {
+        ElMessage.warning('未生成有效拆解，可手动填写或换一个词')
+      }
+      return
+    }
+    watchGenerationTask(item.id, {
+      onUpdate: (task) => { rootsTask.value = task },
+      onFinish: (task) => {
+        generatingRoots.value = false
+        rootsTask.value = task
+        if (task.status === 'succeeded' && task.result?.parts) {
+          applyRootsData(task.result)
+          ElMessage.success('已生成词根拆解')
+        } else if (task.error_code === 'model_unconfigured') {
+          ElMessage.warning('未配置本地模型，请到设置页配置后重试')
+        } else if (task.status !== 'cancelled') {
+          ElMessage.error(task.error_message || '生成失败，可重试')
+        }
+      },
+      onTimeout: () => {
+        generatingRoots.value = false
+        ElMessage.info('后台仍在生成，稍后重新生成即可')
+      }
+    })
+  } catch (e) {
     generatingRoots.value = false
+    rootsTask.value = null
+    ElMessage.error(e?.response?.data?.detail || '生成失败，请检查本地模型或网络')
   }
 }
 
@@ -1167,6 +1307,12 @@ const openFillDialog = async () => {
   fillResult.value = null
   fillStatus.value = ''
   fillPercent.value = 0
+  if (fillTask.value && !fillTaskFinished.value) {
+    filling.value = true
+    fillStatus.value = '后台任务进行中…'
+  } else {
+    filling.value = false
+  }
   fillSearch.value = search.value || ''
   fillSources.value = [...pageSources.value]
   fillScope.value =
@@ -1192,73 +1338,106 @@ const refreshLocalStatus = async () => {
   }
 }
 
-const trackFill = (data, target, acc) => {
-  acc.processed += data.processed || 0
-  acc.filled += data.filled || 0
-  acc.translated += data.translated || 0
-  acc.failed += data.failed || 0
-  const fixed = data.was_missing || 0
-  acc.missingFixed += fixed
-  if (fixed) missingCount.value = Math.max(0, missingCount.value - fixed)
-  fillPercent.value = target ? Math.min(100, Math.round((acc.processed / target) * 100)) : 0
-  fillStatus.value = `已处理 ${acc.processed} / ${target} · 成功 ${acc.filled} 条`
+const fillTask = ref(null)
+const settledFillTasks = new Set()
+const generationWatchers = new Map()
+const rememberWatcher = (id, stop) => {
+  const previous = generationWatchers.get(id)
+  if (previous) previous()
+  generationWatchers.set(id, stop)
+}
+const fillTaskFinished = computed(
+  () => !!fillTask.value && ['succeeded', 'failed', 'skipped', 'cancelled'].includes(fillTask.value.status)
+)
+
+const onFillUpdate = (task) => {
+  fillTask.value = task
+  const total = task.progress?.total || fillCount.value
+  const done = task.progress?.done || 0
+  fillPercent.value = total ? Math.min(100, Math.round((done / total) * 100)) : 0
+  fillStatus.value = `已处理 ${done} / ${total}`
+  if (!['succeeded', 'failed', 'skipped', 'cancelled'].includes(task.status)) return
+  if (task.id && settledFillTasks.has(task.id)) return
+  if (task.id) settledFillTasks.add(task.id)
+
+  filling.value = false
+  const result = task.result || {}
+  fillResult.value = {
+    filled: result.succeeded || 0,
+    translated: result.succeeded || 0,
+    failed: result.failed || 0
+  }
+  if (result.no_work) {
+    ElMessage.info('没有需要处理的单词')
+  } else if (result.succeeded) {
+    ElMessage.success(`已补全 ${result.succeeded} 条例句`)
+  } else if (task.status !== 'cancelled') {
+    ElMessage.warning(task.error_message || '没有查到可用例句')
+  }
+  if (task.status === 'cancelled') ElMessage.info('批量任务已取消')
+  refreshFillCounts()
+  load()
+}
+
+const trackFillTask = (task) => {
+  fillTask.value = task
+  if (!task?.id || fillTaskFinished.value) {
+    onFillUpdate(task || { status: 'skipped', result: { no_work: true } })
+    return
+  }
+  fillStatus.value = '已提交，等待生成…'
+  rememberWatcher(
+    task.id,
+    watchGenerationTask(task.id, {
+      maxMs: 30 * 60 * 1000,
+      onUpdate: onFillUpdate,
+      onFinish: onFillUpdate,
+      onTimeout: () => {
+        filling.value = false
+        ElMessage.info('任务仍在后台生成，可稍后重新打开查看进度')
+      }
+    })
+  )
 }
 
 const runFill = async () => {
   if (!fillCount.value || filling.value) return
-  const scope = fillScope.value
-  const target = fillCount.value
-  const provider = fillProvider.value
-  const batchSize = provider === 'local' ? 15 : 20
-  const acc = { processed: 0, filled: 0, translated: 0, failed: 0, missingFixed: 0 }
+  const scope = fillScope.value === 'selected' ? 'ids' : fillScope.value === 'all' ? 'all' : 'missing'
+  if (scope === 'ids' && !selected.value.length) {
+    ElMessage.warning('请先选择单词')
+    return
+  }
   filling.value = true
   fillResult.value = null
   fillPercent.value = 0
-  fillStatus.value = `已处理 0 / ${target}`
+  fillStatus.value = '提交中…'
   try {
-    if (scope === 'selected') {
-      const ids = [...selected.value]
-      for (let i = 0; i < ids.length; i += batchSize) {
-        const { data } = await fillExamples({
-          ids: ids.slice(i, i + batchSize),
-          provider,
-          limit: batchSize
-        })
-        trackFill(data, target, acc)
-      }
-    } else {
-      let afterId = 0
-      while (acc.processed < target) {
-        const { data } = await fillExamples({
-          scope,
-          provider,
-          search: fillSearch.value || '',
-          sources: fillSources.value,
-          limit: batchSize,
-          after_id: afterId
-        })
-        if (!data.processed) break
-        trackFill(data, target, acc)
-        afterId = data.last_id
-      }
-    }
-    fillResult.value = { ...acc }
-    if (acc.filled) {
-      ElMessage.success({
-        message: `已补全 ${acc.filled} 条例句，其中 ${acc.translated} 条带中文`,
-        duration: 3000
-      })
-    } else {
-      ElMessage.warning('没有查到可用例句')
-    }
-    if (scope === 'selected') fillScope.value = 'missing'
-    clearSelection()
-    await refreshFillCounts()
-    load()
-  } catch {
-    ElMessage.error('补例句失败，请稍后重试')
-  } finally {
+    const { data } = await createGenerationBatch({
+      type: 'examples',
+      scope,
+      ids: scope === 'ids' ? [...selected.value] : [],
+      search: fillSearch.value || '',
+      sources: fillSources.value,
+      limit: Math.min(fillCount.value, 500),
+      provider: fillProvider.value,
+      force: scope === 'all'
+    })
+    trackFillTask(data.task)
+  } catch (e) {
     filling.value = false
+    const detail = e?.response?.data?.detail
+    if (e?.response?.status === 409) ElMessage.warning(detail || '同时最多保留 2 个未完成的批量任务')
+    else ElMessage.error(detail || '补例句失败，请稍后重试')
+  }
+}
+
+const cancelFill = async () => {
+  if (!fillTask.value?.id) return
+  try {
+    await cancelGenerationBatch(fillTask.value.id)
+    fillStatus.value = '正在取消…'
+  } catch {
+    ElMessage.error('取消失败，请稍后重试')
   }
 }
 
@@ -1268,12 +1447,15 @@ const rootsDialog = ref(false)
 const rootsScope = ref('missing')
 const rootsStats = ref({ total: 0, with_roots: 0, missing: 0 })
 const rootsRunning = ref(false)
-const rootsStop = ref(false)
 const rootsPercent = ref(0)
 const rootsStatusText = ref('')
 const rootsResult = ref(null)
+const rootsBatchTask = ref(null)
+const settledRootsTasks = new Set()
+const rootsTaskFinished = computed(
+  () => !!rootsBatchTask.value && ['succeeded', 'failed', 'skipped', 'cancelled'].includes(rootsBatchTask.value.status)
+)
 
-const rootsBatchSize = computed(() => (localStatus.value.available ? 5 : 20))
 const rootsTarget = computed(() =>
   rootsScope.value === 'missing' ? rootsStats.value.missing : rootsStats.value.total
 )
@@ -1294,10 +1476,65 @@ const openRootsFillDialog = async () => {
   rootsResult.value = null
   rootsPercent.value = 0
   rootsStatusText.value = ''
-  rootsStop.value = false
   rootsScope.value = 'missing'
+  if (rootsBatchTask.value && !rootsTaskFinished.value) {
+    rootsRunning.value = true
+    rootsStatusText.value = '后台任务进行中…'
+  } else {
+    rootsRunning.value = false
+  }
   rootsDialog.value = true
   await Promise.all([refreshLocalStatus(), loadRootsStats()])
+}
+
+const onRootsUpdate = (task) => {
+  rootsBatchTask.value = task
+  const total = task.progress?.total || rootsTarget.value
+  const done = task.progress?.done || 0
+  rootsPercent.value = total ? Math.min(100, Math.round((done / total) * 100)) : 0
+  rootsStatusText.value = `已处理 ${done} / ${total}`
+  if (!['succeeded', 'failed', 'skipped', 'cancelled'].includes(task.status)) return
+  if (task.id && settledRootsTasks.has(task.id)) return
+  if (task.id) settledRootsTasks.add(task.id)
+
+  rootsRunning.value = false
+  const result = task.result || {}
+  rootsResult.value = {
+    processed: done,
+    filled: result.succeeded || 0,
+    failed: result.failed || 0
+  }
+  if (result.no_work) {
+    ElMessage.info('当前范围没有需要处理的单词')
+  } else if (result.succeeded) {
+    ElMessage.success(`已补全 ${result.succeeded} 个单词的词根拆解`)
+  } else if (task.status !== 'cancelled') {
+    ElMessage.warning(task.error_message || '没有生成有效拆解')
+  }
+  if (task.status === 'cancelled') ElMessage.info('批量任务已取消')
+  loadRootsStats()
+  load()
+}
+
+const trackRootsTask = (task) => {
+  rootsBatchTask.value = task
+  if (!task?.id || rootsTaskFinished.value) {
+    onRootsUpdate(task || { status: 'skipped', result: { no_work: true } })
+    return
+  }
+  rootsStatusText.value = '已提交，等待生成…'
+  rememberWatcher(
+    task.id,
+    watchGenerationTask(task.id, {
+      maxMs: 30 * 60 * 1000,
+      onUpdate: onRootsUpdate,
+      onFinish: onRootsUpdate,
+      onTimeout: () => {
+        rootsRunning.value = false
+        ElMessage.info('任务仍在后台生成，可稍后重新打开查看进度')
+      }
+    })
+  )
 }
 
 const runRootsFill = async () => {
@@ -1308,44 +1545,36 @@ const runRootsFill = async () => {
     return
   }
   rootsRunning.value = true
-  rootsStop.value = false
   rootsResult.value = null
   rootsPercent.value = 0
-  const acc = { processed: 0, filled: 0, failed: 0 }
+  rootsStatusText.value = '提交中…'
   const provider = localStatus.value.available ? 'auto' : 'builtin'
-  let afterId = 0
-  rootsStatusText.value = `已处理 0 / ${target}`
   try {
-    while (!rootsStop.value && acc.processed < target) {
-      const { data } = await fillRoots({
-        scope: rootsScope.value,
-        limit: rootsBatchSize.value,
-        after_id: afterId,
-        provider,
-        search: search.value || '',
-        sources: pageSources.value
-      })
-      if (!data.processed) break
-      acc.processed += data.processed
-      acc.filled += data.filled || 0
-      acc.failed += data.failed || 0
-      afterId = data.next_after_id ?? data.last_id
-      rootsPercent.value = Math.min(100, Math.round((acc.processed / target) * 100))
-      rootsStatusText.value = `已处理 ${acc.processed} / ${target} · 成功 ${acc.filled} · 失败 ${acc.failed}`
-      if (!data.has_more) break
-    }
-    rootsResult.value = { ...acc }
-    if (acc.filled) {
-      ElMessage.success(`已补全 ${acc.filled} 个单词的词根拆解`)
-    } else {
-      ElMessage.warning('没有生成有效拆解')
-    }
-    await loadRootsStats()
-    load()
-  } catch {
-    ElMessage.error('批量补全词根失败，请稍后重试')
-  } finally {
+    const { data } = await createGenerationBatch({
+      type: 'roots',
+      scope: rootsScope.value,
+      limit: Math.min(target, 500),
+      provider,
+      search: search.value || '',
+      sources: pageSources.value,
+      force: rootsScope.value === 'all'
+    })
+    trackRootsTask(data.task)
+  } catch (e) {
     rootsRunning.value = false
+    const detail = e?.response?.data?.detail
+    if (e?.response?.status === 409) ElMessage.warning(detail || '同时最多保留 2 个未完成的批量任务')
+    else ElMessage.error(detail || '批量补全词根失败，请稍后重试')
+  }
+}
+
+const cancelRootsFill = async () => {
+  if (!rootsBatchTask.value?.id) return
+  try {
+    await cancelGenerationBatch(rootsBatchTask.value.id)
+    rootsStatusText.value = '正在取消…'
+  } catch {
+    ElMessage.error('取消失败，请稍后重试')
   }
 }
 
@@ -1672,9 +1901,39 @@ const confirmImport = async () => {
   }
 }
 
+const restoreActiveBatches = async () => {
+  try {
+    const [pending, running] = await Promise.all([
+      getGenerationTasks({ status: 'pending', page_size: 200 }),
+      getGenerationTasks({ status: 'running', page_size: 200 })
+    ])
+    const items = [...(pending.data.items || []), ...(running.data.items || [])]
+      .filter((item) => !item.subject_id && item.progress)
+      .sort((a, b) => b.id - a.id)
+    const examplesTask = items.find((item) => item.type === 'examples')
+    const rootsItem = items.find((item) => item.type === 'roots')
+    if (examplesTask) {
+      filling.value = true
+      trackFillTask(examplesTask)
+    }
+    if (rootsItem) {
+      rootsRunning.value = true
+      trackRootsTask(rootsItem)
+    }
+  } catch {
+    // Restoring is best effort; the queue itself is unaffected.
+  }
+}
+
 onMounted(() => {
   loadPageSources()
   load()
+  restoreActiveBatches()
+})
+
+onUnmounted(() => {
+  generationWatchers.forEach((stop) => stop())
+  generationWatchers.clear()
 })
 </script>
 
@@ -2890,6 +3149,34 @@ onMounted(() => {
 .fill-hint {
   font-size: 11.5px;
   line-height: 1.6;
+  color: var(--muted);
+}
+
+.fill-gen {
+  padding: 6px 0;
+}
+
+.roots-gen {
+  display: block;
+  margin-top: 5px;
+}
+
+.lookup-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: -2px 0 4px;
+}
+
+.lookup-task {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.lookup-label {
+  font-size: 11px;
+  font-weight: 700;
   color: var(--muted);
 }
 

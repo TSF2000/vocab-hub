@@ -125,3 +125,8 @@ def base_url() -> str:
 
 def model() -> str:
     return snapshot()["model"]
+
+
+def is_configured() -> bool:
+    """True when a base URL exists. Does not touch the network."""
+    return bool(snapshot()["base_url"].strip())

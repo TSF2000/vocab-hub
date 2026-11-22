@@ -220,13 +220,26 @@
           <button
             v-if="isAdmin && !row.example_en"
             class="mini"
-            :disabled="regenId === row.id"
+            :disabled="isRegenBusy(row)"
             title="生成例句"
             @click.stop="regenerate(row)"
-          >{{ regenId === row.id ? '生成中…' : '补例句' }}</button>
+          >{{ regenLabel(row, '补例句') }}</button>
           <button class="play" :aria-label="`播放 ${row.word}`" @click.stop="playWord(row)">
             {{ playingId === row.id ? '❚❚' : '▶' }}
           </button>
+        </div>
+
+        <div v-if="regenState[row.id]" class="row-gen">
+          <GenerationStatus
+            :status="regenState[row.id].status"
+            :error-code="regenState[row.id].error_code"
+            :error-message="regenState[row.id].error_message"
+            :queue-position="regenState[row.id].queue_position"
+            :result="regenState[row.id].result"
+            type-label="例句"
+            :retry-busy="isRegenBusy(row)"
+            @retry="regenerate(row)"
+          />
         </div>
 
         <div v-if="row.example_en" class="eg">
@@ -245,10 +258,10 @@
             <template v-if="isAdmin">
               <button
                 class="del-eg regen-eg"
-                :disabled="regenId === row.id"
+                :disabled="isRegenBusy(row)"
                 :title="`用${exampleProvider === 'local' ? '本地模型' : '免费词典'}重新生成例句`"
                 @click.stop="regenerate(row)"
-              >{{ regenId === row.id ? '生成中…' : '换一个' }}</button>
+              >{{ regenLabel(row, '换一个') }}</button>
               <button class="del-eg" title="删除例句" @click.stop="removeExample(row)">删除</button>
             </template>
           </div>
@@ -339,9 +352,11 @@
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { useRouter } from 'vue-router'
-import { searchWords, getWordAudio, getCnAudio, getMarks, addMark, removeMark, getMarkCounts, getStatsOverview, clearExample, updateWord, regenerateExample, getDailyPlan } from '../api'
+import { searchWords, getWordAudio, getCnAudio, getMarks, addMark, removeMark, getMarkCounts, getStatsOverview, clearExample, updateWord, createGenerationTasks, getGenerationTasks, getDailyPlan } from '../api'
 import { isLoggedIn, isAdmin, authState } from '../composables/auth'
 import WordRootsCard from '../components/WordRootsCard.vue'
+import GenerationStatus from '../components/GenerationStatus.vue'
+import { watchGenerationTask } from '../composables/generationTasks'
 import {
   sourceOptions,
   selectedSources,
@@ -817,24 +832,77 @@ const removeExample = async (row) => {
 // ---------- example regeneration ----------
 const exampleProvider = ref(localStorage.getItem('vocab:example-provider') === 'api' ? 'api' : 'local')
 
-const regenId = ref(null)
+const regenState = ref({})
+const setRegen = (id, data) => {
+  if (!data) {
+    const next = { ...regenState.value }
+    delete next[id]
+    regenState.value = next
+    return
+  }
+  regenState.value = { ...regenState.value, [id]: data }
+}
+const isRegenBusy = (row) => ['pending', 'running'].includes(regenState.value[row.id]?.status)
+const regenLabel = (row, fallback) => {
+  const status = regenState.value[row.id]?.status
+  if (status === 'pending') return '排队中'
+  if (status === 'running') return '生成中…'
+  return fallback
+}
+
+const applyExample = (row, result) => {
+  if (!result?.en) return
+  row.example_en = result.en
+  row.example_zh = result.zh || ''
+  row.example_hw = row.example_hw || row.word
+}
+
 const regenerate = async (row) => {
-  if (regenId.value) return
-  regenId.value = row.id
+  if (isRegenBusy(row)) return
+  setRegen(row.id, { status: 'pending', queue_position: 1 })
   try {
-    const { data } = await regenerateExample(row.id, exampleProvider.value)
-    row.example_en = data.example_en
-    row.example_zh = data.example_zh
-    row.example_hw = data.example_hw
-    if (data.fallback) {
-      ElMessage.warning('本地模型不可用，已用免费词典生成')
-    } else {
-      ElMessage.success({ message: '例句已更新', duration: 2000 })
+    const { data } = await createGenerationTasks({
+      type: 'examples',
+      targets: [{ word_id: row.id }],
+      provider: exampleProvider.value,
+      force: true
+    })
+    const item = data.tasks?.[0]
+    if (!item) {
+      setRegen(row.id, null)
+      return
     }
+    if (!item.id) {
+      applyExample(row, item.result)
+      setRegen(row.id, { ...item, status: 'succeeded' })
+      ElMessage.success({ message: '例句已更新', duration: 2000 })
+      return
+    }
+    setRegen(row.id, item)
+    watchGenerationTask(item.id, {
+      onUpdate: (task) => setRegen(row.id, task),
+      onFinish: (task) => {
+        setRegen(row.id, task)
+        if (task.status === 'succeeded') {
+          applyExample(row, task.result)
+          if (task.result?.degraded) {
+            ElMessage.warning('本地模型不可用，已用免费词典生成')
+          } else {
+            ElMessage.success({ message: '例句已更新', duration: 2000 })
+          }
+        } else if (task.error_code === 'model_unconfigured') {
+          ElMessage.warning('未配置本地模型，请到设置页配置')
+        } else if (task.status !== 'cancelled') {
+          ElMessage.error(task.error_message || '生成失败，可重试')
+        }
+      },
+      onTimeout: () => {
+        ElMessage.info('后台仍在生成，稍后重新生成即可')
+      }
+    })
   } catch (e) {
+    setRegen(row.id, null)
     ElMessage.error(e?.response?.data?.detail || '生成失败')
-  } finally {
-    regenId.value = null
   }
 }
 
@@ -900,9 +968,51 @@ const onKeydown = (e) => {
   searchInput.value?.focus()
 }
 
+const regenWatchers = new Map()
+
+const watchRegen = (row, task) => {
+  setRegen(row.id, task)
+  const previous = regenWatchers.get(task.id)
+  if (previous) previous()
+  regenWatchers.set(
+    task.id,
+    watchGenerationTask(task.id, {
+      onUpdate: (item) => setRegen(row.id, item),
+      onFinish: (item) => {
+        setRegen(row.id, item)
+        if (item.status === 'succeeded') {
+          applyExample(row, item.result)
+          if (item.result?.degraded) ElMessage.warning('本地模型不可用，已用免费词典生成')
+        }
+      }
+    })
+  )
+}
+
+const restoreRegenTasks = async () => {
+  if (!isAdmin.value || !words.value.length) return
+  try {
+    const [pending, running] = await Promise.all([
+      getGenerationTasks({ status: 'pending', page_size: 200 }),
+      getGenerationTasks({ status: 'running', page_size: 200 })
+    ])
+    const items = [...(pending.data.items || []), ...(running.data.items || [])].filter(
+      (item) => item.type === 'examples' && item.subject_id
+    )
+    const visible = new Map(words.value.map((row) => [row.id, row]))
+    for (const item of items) {
+      const row = visible.get(item.subject_id)
+      if (row) watchRegen(row, item)
+    }
+  } catch {
+    // Best effort only; tasks keep running on the server.
+  }
+}
+
 onMounted(async () => {
   await loadSourceOptions()
-  loadWords()
+  await loadWords()
+  restoreRegenTasks()
   loadFamiliar()
   loadMarkCounts()
   loadStats()
@@ -913,6 +1023,8 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeydown)
   window.removeEventListener('resize', onResize)
+  regenWatchers.forEach((stop) => stop())
+  regenWatchers.clear()
   clearUndoTimer()
   clearTimeout(bulkTimer)
 })
@@ -1715,6 +1827,10 @@ onBeforeUnmount(() => {
 .del-eg:disabled {
   cursor: default;
   opacity: 0.7;
+}
+
+.row-gen {
+  margin-top: 2px;
 }
 
 .eg:hover .del-eg,

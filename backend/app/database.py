@@ -666,6 +666,86 @@ def _ensure_admin_and_claim() -> None:
         db.close()
 
 
+def _migrate_generation_tasks(conn) -> None:
+    """Additive, idempotent migration for the async generation queue table.
+
+    Fresh databases get the full table from ``create_all``; this only fills in
+    columns/indexes for an older partial table and never drops anything.
+    """
+    tables = inspect(conn).get_table_names()
+    if "generation_tasks" not in tables:
+        return
+
+    existing_cols = {col["name"] for col in inspect(conn).get_columns("generation_tasks")}
+    additions = {
+        "task_type": "VARCHAR(24) DEFAULT ''",
+        "status": "VARCHAR(12) DEFAULT 'pending'",
+        "execution_slot": "VARCHAR(24) NULL",
+        "cancel_requested": "INTEGER DEFAULT 0",
+        "parent_id": "INTEGER NULL",
+        "priority": "INTEGER DEFAULT 100",
+        "subject_type": "VARCHAR(16) DEFAULT 'word'",
+        "subject_id": "INTEGER NULL",
+        "subject_key": "VARCHAR(191) DEFAULT ''",
+        "cache_key": "VARCHAR(191) DEFAULT ''",
+        "active_key": "VARCHAR(191) NULL",
+        "provider": "VARCHAR(16) DEFAULT 'auto'",
+        "prompt_version": "VARCHAR(24) DEFAULT ''",
+        "input_json": "TEXT NULL",
+        "result_json": "TEXT NULL",
+        "progress_total": "INTEGER DEFAULT 0",
+        "progress_done": "INTEGER DEFAULT 0",
+        "attempts": "INTEGER DEFAULT 0",
+        "max_attempts": "INTEGER DEFAULT 2",
+        "next_run_at": "VARCHAR(32) DEFAULT ''",
+        "error_code": "VARCHAR(32) DEFAULT ''",
+        "error_message": "VARCHAR(255) DEFAULT ''",
+        "worker_id": "VARCHAR(64) DEFAULT ''",
+        "lease_until": "VARCHAR(32) DEFAULT ''",
+        "model_name": "VARCHAR(128) DEFAULT ''",
+        "model_base_url": "VARCHAR(200) DEFAULT ''",
+        "created_by": "INTEGER DEFAULT 0",
+        "created_at": "VARCHAR(32) DEFAULT ''",
+        "started_at": "VARCHAR(32) DEFAULT ''",
+        "finished_at": "VARCHAR(32) DEFAULT ''",
+        "updated_at": "VARCHAR(32) DEFAULT ''",
+    }
+    for name, ddl in additions.items():
+        if name not in existing_cols:
+            conn.execute(text(f"ALTER TABLE generation_tasks ADD COLUMN {name} {ddl}"))
+
+    existing_indexes = {idx["name"] for idx in inspect(conn).get_indexes("generation_tasks")}
+    try:
+        existing_indexes |= {
+            uc["name"] for uc in inspect(conn).get_unique_constraints("generation_tasks")
+        }
+    except Exception:  # noqa: BLE001 - SQLite/MySQL both expose it, but stay defensive
+        pass
+
+    indexes = (
+        ("uq_generation_active_key", "active_key", True),
+        ("uq_generation_execution_slot", "execution_slot", True),
+        ("ix_generation_tasks_type_status", "task_type, status", False),
+        ("ix_generation_tasks_status_created", "status, created_at", False),
+        ("ix_generation_tasks_parent", "parent_id", False),
+        ("ix_generation_tasks_cache", "cache_key", False),
+        ("ix_generation_tasks_lease", "status, lease_until", False),
+    )
+    for name, columns, unique in indexes:
+        if name in existing_indexes:
+            continue
+        if conn.dialect.name == "mysql":
+            kind = "UNIQUE INDEX" if unique else "INDEX"
+            conn.execute(
+                text(f"ALTER TABLE generation_tasks ADD {kind} {name} ({columns})")
+            )
+        else:
+            kind = "UNIQUE INDEX" if unique else "INDEX"
+            conn.execute(
+                text(f"CREATE {kind} IF NOT EXISTS {name} ON generation_tasks ({columns})")
+            )
+
+
 def init_db():
     from . import models  # noqa: F401
     Base.metadata.create_all(bind=engine)
@@ -678,6 +758,7 @@ def init_db():
         _migrate_word_merge(conn)
         _migrate_source_files(conn)
         _migrate_student_and_assignment_fields(conn)
+        _migrate_generation_tasks(conn)
     _ensure_admin_and_claim()
     _backfill_word_lists()
     _backfill_word_merge()

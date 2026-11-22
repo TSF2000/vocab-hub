@@ -206,6 +206,24 @@ export const getRandomWords = (params) => api.get('/words/random', { params })
 
 export const getSources = () => api.get('/words/sources')
 
+// Async generation tasks (admin only)
+export const createGenerationTasks = (data) => api.post('/generation/tasks', data)
+
+export const createGenerationBatch = (data) => api.post('/generation/batches', data)
+
+export const getGenerationTask = (id) => api.get(`/generation/tasks/${id}`)
+
+export const getGenerationTasks = (params) =>
+  api.get('/generation/tasks', { params })
+
+export const getGenerationStatus = () => api.get('/generation/status')
+
+export const retryGenerationTask = (id, force = false) =>
+  api.post(`/generation/tasks/${id}/retry`, null, { params: { force } })
+
+export const cancelGenerationBatch = (id) =>
+  api.post(`/generation/batches/${id}/cancel`)
+
 // Source files
 export const getFiles = () => api.get('/files')
 

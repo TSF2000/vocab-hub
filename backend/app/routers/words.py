@@ -29,9 +29,10 @@ from ..schemas import (
 )
 from ..services.audit import log_audit
 from ..services.audio import audio_path, example_audio_path, ensure_example_audio, ensure_word_audio
-from ..services.dictionary import fetch_dictionary, fetch_roots_kin_local
+from ..services.dictionary import fetch_dictionary
 from ..services.examples import fetch_examples, fetch_one, local_model_status
 from ..services.roots import generate_roots, kin_to_text, roots_to_text
+from ..services import generation_queue
 
 router = APIRouter(prefix="/api/words", tags=["words"])
 
@@ -125,7 +126,7 @@ def roots_stats(
     return crud.roots_stats(db, search=search or None, sources=srcs)
 
 
-@router.post("/roots/parse", response_model=RootsData)
+@router.post("/roots/parse", response_model=RootsData, deprecated=True)
 def parse_roots(
     payload: RootsParseIn,
     _admin: User = Depends(require_admin),
@@ -138,7 +139,7 @@ def parse_roots(
     return generate_roots(word, provider)
 
 
-@router.post("/fill-roots")
+@router.post("/fill-roots", deprecated=True)
 def fill_roots(
     payload: FillRootsIn,
     db: Session = Depends(get_db),
@@ -217,13 +218,15 @@ def fill_roots(
 @router.post("/lookup", response_model=WordLookupOut)
 def lookup_word(
     payload: WordLookupIn,
-    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+    admin: User = Depends(require_admin),
 ):
     """Auto-fill all available fields for a single word.
 
     ipa / pos / cn always come from Youdao's online dictionary.
-    examples (en + zh) and roots / kin use the selected provider
-    (api = online dictionary, local = LM Studio).
+    ``provider=api`` keeps the synchronous dictionary behaviour.
+    ``provider=local`` only waits for Youdao metadata and enqueues the two
+    model-backed fields as generation tasks, so the request returns quickly.
     """
     word = (payload.word or "").strip()
     if not word:
@@ -239,6 +242,7 @@ def lookup_word(
         "example_en": "",
         "example_zh": "",
         "example_hw": "",
+        "tasks": [],
     }
 
     # 1. Youdao: ipa, pos, cn, kin (word forms)
@@ -246,22 +250,53 @@ def lookup_word(
     result["ipa"] = info["ipa"]
     result["pos"] = info["pos"]
     result["cn"] = info["cn"]
+    result["kin"] = info["kin"]
+
     if provider == "api":
-        result["kin"] = info["kin"]
-
-    # 2. Examples: bilingual sentence pair
-    try:
-        pair = fetch_one(word, provider=provider)
-        result["example_en"] = pair.get("en", "")
-        result["example_zh"] = pair.get("zh", "")
-    except Exception:  # noqa: BLE001 - best effort
-        pass
-
-    # 3. Roots + kin: local model (or Youdao word forms for api)
-    if provider == "local":
-        rk = fetch_roots_kin_local(word)
-        result["roots"] = rk["roots"]
-        result["kin"] = rk["kin"] or info["kin"]
+        # 2. Examples: bilingual sentence pair from the free dictionary.
+        try:
+            pair = fetch_one(word, provider="api")
+            result["example_en"] = pair.get("en", "")
+            result["example_zh"] = pair.get("zh", "")
+        except Exception:  # noqa: BLE001 - best effort
+            pass
+    else:
+        for field, task_type, task_provider in (
+            ("examples", "examples", "local"),
+            ("roots", "roots", "auto"),
+        ):
+            try:
+                outcome = generation_queue.enqueue_single(
+                    db,
+                    task_type=task_type,
+                    word=word,
+                    provider=task_provider,
+                    force=False,
+                    created_by=admin.id,
+                )
+            except ValueError:
+                continue
+            task = outcome["task"]
+            entry = {"field": field}
+            if task:
+                entry.update(
+                    {
+                        "task_id": task.id,
+                        "parent_id": task.parent_id,
+                        "status": task.status,
+                        "queue_position": generation_queue.queue_position(db, task),
+                    }
+                )
+            else:
+                data = outcome.get("result") or {}
+                entry.update({"task_id": None, "status": "succeeded", "result": data})
+                if field == "examples" and data.get("en"):
+                    result["example_en"] = data["en"]
+                    result["example_zh"] = data.get("zh", "")
+                elif field == "roots" and data.get("parts"):
+                    result["roots"] = roots_to_text(data)
+                    result["kin"] = kin_to_text(data.get("kin") or []) or info["kin"]
+            result["tasks"].append(entry)
 
     # 4. Highlight word defaults to the word itself
     result["example_hw"] = word
@@ -364,7 +399,7 @@ def _run_ipa_backfill(fn):
         db.close()
 
 
-@router.post("/fill-examples")
+@router.post("/fill-examples", deprecated=True)
 def fill_examples(
     payload: FillExamplesIn,
     db: Session = Depends(get_db),
@@ -442,7 +477,7 @@ def fill_examples(
     }
 
 
-@router.post("/{word_id}/regenerate-example")
+@router.post("/{word_id}/regenerate-example", deprecated=True)
 def regenerate_example(
     word_id: int,
     provider: str = Query("local", description="local / api"),
