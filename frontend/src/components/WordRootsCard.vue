@@ -55,7 +55,7 @@
 
 <script setup>
 import { ref } from 'vue'
-import { searchWords } from '../api'
+import { lookupDict, searchWords } from '../api'
 import GenerationStatus from './GenerationStatus.vue'
 
 const props = defineProps({
@@ -89,6 +89,25 @@ const displayForm = (part) => {
   return text
 }
 
+const fetchFromLibrary = async (word, key) => {
+  const { data } = await searchWords({ search: word, page: 1, page_size: 5 })
+  const exact = (data.items || []).find(
+    item => (item.word || '').trim().toLowerCase() === key
+  )
+  if (!exact) return null
+  return { word: exact.word, ipa: exact.ipa || '', cn: exact.cn || '' }
+}
+
+const fetchFromDict = async (word) => {
+  try {
+    const { data } = await lookupDict(word)
+    return { word: data.word || word, ipa: data.ipa || '', cn: data.cn || '' }
+  } catch (error) {
+    if (error?.response?.status === 404) return null
+    throw error
+  }
+}
+
 const showKin = async (word) => {
   if (activeKin.value === word) {
     activeKin.value = ''
@@ -105,17 +124,20 @@ const showKin = async (word) => {
   }
   kinLoading.value = true
   kinDetail.value = null
+  let libraryFailed = false
   try {
-    const { data } = await searchWords({ search: word, page: 1, page_size: 5 })
-    const exact = (data.items || []).find(
-      item => (item.word || '').trim().toLowerCase() === key
-    )
-    if (exact) {
-      const detail = { word: exact.word, ipa: exact.ipa || '', cn: exact.cn || '' }
+    let detail = null
+    try {
+      detail = await fetchFromLibrary(word, key)
+    } catch {
+      libraryFailed = true
+    }
+    if (!detail) detail = await fetchFromDict(key)
+    if (detail) {
       cache.set(key, detail)
       kinDetail.value = detail
     } else {
-      kinError.value = '词库未收录该词'
+      kinError.value = libraryFailed ? '释义查询失败' : '词库未收录该词'
     }
   } catch {
     kinError.value = '释义查询失败'
