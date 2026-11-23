@@ -458,7 +458,8 @@ const rootsProps = (row) => ({
   parts: row.roots_data?.parts || [],
   explanation: row.roots_data?.explanation || '',
   kin: splitKin(row),
-  rawRoots: row.roots || ''
+  rawRoots: row.roots || '',
+  decomposable: row.roots_data?.decomposable === false
 })
 
 const toggleRoots = (row) => {

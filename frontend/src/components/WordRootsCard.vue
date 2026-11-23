@@ -44,6 +44,8 @@
       </div>
     </template>
 
+    <div v-else-if="decomposable" class="empty">单纯词，暂无可拆解词根</div>
+
     <div v-else-if="rawRoots" class="raw">
       <div class="raw-label">词根词缀</div>
       <div class="raw-text">{{ rawRoots }}</div>
@@ -63,6 +65,7 @@ const props = defineProps({
   explanation: { type: String, default: '' },
   kin: { type: Array, default: () => [] },
   rawRoots: { type: String, default: '' },
+  decomposable: { type: Boolean, default: false },
   status: { type: String, default: '' },
   errorCode: { type: String, default: '' },
   errorMessage: { type: String, default: '' },

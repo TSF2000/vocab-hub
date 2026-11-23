@@ -958,7 +958,13 @@ const onPageSourcesChange = () => {
   reload()
 }
 
-const emptyRootsData = () => ({ parts: [], explanation: '', kin: [], source: '' })
+const emptyRootsData = () => ({
+  parts: [],
+  explanation: '',
+  kin: [],
+  source: '',
+  decomposable: null
+})
 
 const newForm = () => ({
   word: '',
@@ -984,7 +990,7 @@ const applyLookupResult = (field, result) => {
   if (field === 'examples') {
     if (result.en) form.example_en = result.en
     if (result.zh) form.example_zh = result.zh
-  } else if (field === 'roots' && result.parts?.length) {
+  } else if (field === 'roots' && (result.parts?.length || result.decomposable === false)) {
     const preservedKin = form.kin
     applyRootsData(result)
     if (!result.kin?.length) form.kin = preservedKin
@@ -1149,12 +1155,13 @@ const rootsPreview = computed(() => ({
   parts: form.roots_data?.parts || [],
   explanation: form.roots_data?.explanation || '',
   kin: form.roots_data?.kin || [],
-  rawRoots: form.roots || ''
+  rawRoots: form.roots || '',
+  decomposable: form.roots_data?.decomposable === false
 }))
 
 const showRootsPreview = computed(() => {
   const preview = rootsPreview.value
-  return preview.parts.length > 0 || !!preview.rawRoots.trim()
+  return preview.parts.length > 0 || preview.decomposable || !!preview.rawRoots.trim()
 })
 
 const rootsTextFromParts = (parts) => (parts || []).map((part) => {
@@ -1170,8 +1177,22 @@ const rootsTextFromParts = (parts) => (parts || []).map((part) => {
 
 const applyRootsData = (data) => {
   form.roots_data = data
-  form.roots = rootsTextFromParts(data.parts || [])
+  form.roots = data?.decomposable === false
+    ? '不可拆解'
+    : rootsTextFromParts(data.parts || [])
   form.kin = (data.kin || []).join(', ')
+}
+
+const rootsResultUsable = (result) =>
+  !!result && (!!(result.parts || []).length || result.decomposable === false)
+
+const applyRootsResult = (result) => {
+  applyRootsData(result)
+  if (result.decomposable === false) {
+    ElMessage.info('该词为单纯词，暂无可拆解词根')
+  } else {
+    ElMessage.success('已生成词根拆解')
+  }
 }
 
 const rootsTask = ref(null)
@@ -1202,9 +1223,8 @@ const generateRoots = async () => {
     rootsTask.value = item
     if (!item.id) {
       generatingRoots.value = false
-      if (item.result?.parts) {
-        applyRootsData(item.result)
-        ElMessage.success('已生成词根拆解')
+      if (rootsResultUsable(item.result)) {
+        applyRootsResult(item.result)
       } else {
         ElMessage.warning('未生成有效拆解，可手动填写或换一个词')
       }
@@ -1215,9 +1235,8 @@ const generateRoots = async () => {
       onFinish: (task) => {
         generatingRoots.value = false
         rootsTask.value = task
-        if (task.status === 'succeeded' && task.result?.parts) {
-          applyRootsData(task.result)
-          ElMessage.success('已生成词根拆解')
+        if (task.status === 'succeeded' && rootsResultUsable(task.result)) {
+          applyRootsResult(task.result)
         } else if (task.error_code === 'model_unconfigured') {
           ElMessage.warning('未配置本地模型，请到设置页配置后重试')
         } else if (task.status !== 'cancelled') {
@@ -1563,6 +1582,8 @@ const rootsStatusText = ref('')
 const rootsResult = ref(null)
 const rootsBatchTask = ref(null)
 const settledRootsTasks = new Set()
+const rootsChainCount = ref(0)
+const ROOTS_CHAIN_LIMIT = 10
 const rootsTaskFinished = computed(
   () => !!rootsBatchTask.value && ['succeeded', 'failed', 'skipped', 'cancelled'].includes(rootsBatchTask.value.status)
 )
@@ -1595,10 +1616,11 @@ const openRootsFillDialog = async () => {
     rootsRunning.value = false
   }
   rootsDialog.value = true
+  rootsChainCount.value = 0
   await Promise.all([refreshLocalStatus(), loadRootsStats()])
 }
 
-const onRootsUpdate = (task) => {
+const onRootsUpdate = async (task) => {
   rootsBatchTask.value = task
   const total = task.progress?.total || rootsTarget.value
   const done = task.progress?.done || 0
@@ -1623,7 +1645,21 @@ const onRootsUpdate = (task) => {
     ElMessage.warning(task.error_message || '没有生成有效拆解')
   }
   if (task.status === 'cancelled') ElMessage.info('批量任务已取消')
-  loadRootsStats()
+  await loadRootsStats()
+  const canContinue =
+    rootsScope.value === 'missing' &&
+    task.status === 'succeeded' &&
+    !result.no_work &&
+    (result.succeeded || 0) > 0 &&
+    rootsChainCount.value < ROOTS_CHAIN_LIMIT
+  if (canContinue && rootsStats.value.missing > 0) {
+    rootsChainCount.value += 1
+    rootsStatusText.value = `继续处理剩余 ${rootsStats.value.missing} 个…`
+    setTimeout(() => {
+      if (!rootsRunning.value) runRootsFill()
+    }, 500)
+    return
+  }
   load()
 }
 
@@ -1664,7 +1700,7 @@ const runRootsFill = async () => {
     const { data } = await createGenerationBatch({
       type: 'roots',
       scope: rootsScope.value,
-      limit: Math.min(target, 500),
+      limit: Math.min(target, 100),
       provider,
       search: search.value || '',
       sources: pageSources.value,
