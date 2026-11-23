@@ -12,12 +12,13 @@ from ..services.audit import log_audit
 
 router = APIRouter(prefix="/api/generation", tags=["generation"])
 
-TASK_TYPES = ("roots", "examples")
+TASK_TYPES = ("roots", "examples", "audio")
 PROVIDERS = {
     "roots": ("auto", "builtin", "local"),
     "examples": ("local", "api"),
+    "audio": ("auto", "edge"),
 }
-DEFAULT_PROVIDER = {"roots": "auto", "examples": "local"}
+DEFAULT_PROVIDER = {"roots": "auto", "examples": "local", "audio": "auto"}
 
 
 class TargetIn(BaseModel):
@@ -70,6 +71,9 @@ def submit_tasks(
     admin: User = Depends(require_admin),
 ):
     task_type = _task_type(payload.type)
+    if task_type == "audio":
+        # 读音统一走批量接口，保证全局单活与进度聚合。
+        raise HTTPException(status_code=400, detail="读音任务请使用批量接口")
     if not payload.targets:
         raise HTTPException(status_code=400, detail="请至少提供一个单词")
     if len(payload.targets) > 50:

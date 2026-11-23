@@ -129,6 +129,7 @@ class WordOut(WordBase):
     seq: int = 0
     source: str = ""
     senses: list[dict] = []
+    has_audio: bool = False
 
     class Config:
         from_attributes = True

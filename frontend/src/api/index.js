@@ -202,6 +202,9 @@ export const getMissingExampleCount = (params) =>
 export const getExampleStats = (params) =>
   api.get('/words/example-stats', { params })
 
+export const getAudioStats = (params) =>
+  api.get('/words/audio-stats', { params })
+
 export const getRandomWords = (params) => api.get('/words/random', { params })
 
 export const getSources = () => api.get('/words/sources')

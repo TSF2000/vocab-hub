@@ -96,6 +96,34 @@ def has_audio(word: str) -> bool:
     return is_valid_mp3(audio_path(word))
 
 
+def audio_index() -> dict[str, int]:
+    """一次目录扫描得到 ``slug -> size``，供批量筛选与统计使用。"""
+    try:
+        names = os.listdir(config.AUDIO_DIR)
+    except OSError:
+        return {}
+    index: dict[str, int] = {}
+    for name in names:
+        if not name.lower().endswith(".mp3"):
+            continue
+        path = os.path.join(config.AUDIO_DIR, name)
+        try:
+            index[os.path.splitext(name)[0]] = os.path.getsize(path)
+        except OSError:
+            continue
+    return index
+
+
+def has_audio_fast(word: str, index: dict[str, int] | None = None) -> bool:
+    """快速判断缓存是否存在且大小达标；完整校验留给实际生成时。"""
+    if index is not None:
+        return index.get(slug(word), 0) >= MIN_AUDIO_BYTES
+    try:
+        return os.path.getsize(audio_path(word)) >= MIN_AUDIO_BYTES
+    except OSError:
+        return False
+
+
 def _drop_invalid(path: str) -> None:
     if os.path.isfile(path):
         try:

@@ -28,7 +28,14 @@ from ..schemas import (
     WordUpsert,
 )
 from ..services.audit import log_audit
-from ..services.audio import audio_path, example_audio_path, ensure_example_audio, ensure_word_audio
+from ..services.audio import (
+    audio_index,
+    audio_path,
+    example_audio_path,
+    ensure_example_audio,
+    ensure_word_audio,
+    has_audio_fast,
+)
 from ..services.dictionary import fetch_dictionary
 from ..services.examples import fetch_examples, fetch_one, local_model_status
 from ..services.roots import generate_roots, kin_to_text, roots_to_text
@@ -67,11 +74,17 @@ def list_words(
         db, nums, search, page, page_size, dedup, letter, srcs, examples,
         exclude_familiar, roots, user.id if user else None
     )
+    audio = audio_index()
+    outs = []
+    for word in items:
+        out = _to_out(word)
+        out.has_audio = has_audio_fast(word.word, audio)
+        outs.append(out)
     return WordListResponse(
         total=total,
         page=page,
         page_size=page_size,
-        items=[_to_out(w) for w in items],
+        items=outs,
     )
 
 
@@ -107,6 +120,34 @@ def example_stats(
     return crud.example_stats(
         db, search=search or None, sources=srcs, letter=letter or None
     )
+
+
+@router.get("/audio-stats")
+def audio_stats(
+    search: str = Query(None),
+    sources: str = Query(None),
+    letter: str = Query(None, max_length=1),
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
+    """Count words that already have (or lack) a cached pronunciation mp3."""
+    srcs = [x for x in sources.split("\u0001") if x] if sources else None
+    index = audio_index()
+    total = 0
+    with_audio = 0
+    after_id = 0
+    while True:
+        rows = crud.word_names_by_filters(
+            db, search or None, srcs, letter or None, after_id, 1000
+        )
+        if not rows:
+            break
+        after_id = rows[-1][0]
+        for _word_id, word in rows:
+            total += 1
+            if has_audio_fast(word, index):
+                with_audio += 1
+    return {"total": total, "with_audio": with_audio, "missing": total - with_audio}
 
 
 @router.get("/local-model")

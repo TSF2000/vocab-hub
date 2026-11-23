@@ -568,6 +568,23 @@ def count_by_filters(
     return _filtered_words_query(db, search, sources, letter).count()
 
 
+def word_names_by_filters(
+    db: Session,
+    search: Optional[str] = None,
+    sources: Optional[list[str]] = None,
+    letter: Optional[str] = None,
+    after_id: int = 0,
+    limit: int = 1000,
+) -> list[tuple[int, str]]:
+    """轻量分页，只取 id/word，供文件级音频统计与筛选。"""
+    q = _filtered_words_query(db, search, sources, letter).with_entities(
+        Word.id, Word.word
+    )
+    if after_id:
+        q = q.filter(Word.id > after_id)
+    return [(row[0], row[1]) for row in q.order_by(Word.id).limit(limit).all()]
+
+
 def example_stats(
     db: Session,
     search: Optional[str] = None,

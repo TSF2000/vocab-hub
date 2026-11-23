@@ -34,6 +34,20 @@
       <button class="btn ghost" @click="openImport">导入 PDF</button>
       <button class="btn ghost" @click="openFillDialog">补例句</button>
       <button class="btn ghost" @click="openRootsFillDialog">补词根</button>
+      <button class="btn ghost" @click="openAudioDialog">补充读音</button>
+      <GenerationStatus
+        v-if="audioBatchTask"
+        class="toolbar-gen"
+        :status="audioBatchTask.status"
+        :error-code="audioBatchTask.error_code"
+        :error-message="audioBatchTask.error_message"
+        :queue-position="audioBatchTask.queue_position"
+        :progress="audioBatchTask.progress"
+        :result="audioBatchTask.result"
+        type-label="读音"
+        :retry-busy="audioRunning"
+        @retry="runAudioFill"
+      />
       <button class="btn primary" @click="openCreate">+ 新增单词</button>
     </div>
 
@@ -113,9 +127,15 @@
             <span class="pos">{{ parsePos(row.pos).join(' ') }}</span>
           </div>
           <div class="cn">{{ row.cn }}</div>
-          <div class="roots-status" :class="{ on: hasRoots(row) }">
-            <span class="roots-dot"></span>
-            {{ hasRoots(row) ? '有拆解' : '暂无拆解' }}
+          <div class="flags">
+            <div class="roots-status" :class="{ on: hasRoots(row) }">
+              <span class="roots-dot"></span>
+              {{ hasRoots(row) ? '有拆解' : '暂无拆解' }}
+            </div>
+            <div class="roots-status" :class="{ on: row.has_audio }">
+              <span class="roots-dot"></span>
+              {{ row.has_audio ? '有读音' : '缺读音' }}
+            </div>
           </div>
           <div class="eg-view">
             <template v-if="(row.example_en || '').trim()">
@@ -754,6 +774,96 @@
         </div>
       </template>
     </el-dialog>
+
+    <el-dialog
+      v-model="audioDialog"
+      title="补充读音"
+      width="540px"
+      class="fill-dialog"
+      append-to-body
+      :close-on-click-modal="false"
+      :show-close="true"
+    >
+      <div class="fill-body">
+        <div class="fill-field">
+          <div class="fill-label">范围</div>
+          <div class="fill-scopes">
+            <button
+              type="button"
+              class="fill-scope"
+              :class="{ active: audioScope === 'missing' }"
+              :disabled="audioRunning || audioCounting"
+              @click="audioScope = 'missing'"
+            >
+              <span class="fill-scope-name">当前筛选</span>
+              <span class="fill-scope-count">{{ audioStats.missing }} 词</span>
+            </button>
+            <button
+              type="button"
+              class="fill-scope"
+              :class="{ active: audioScope === 'all' }"
+              :disabled="audioRunning || audioCounting"
+              @click="audioScope = 'all'"
+            >
+              <span class="fill-scope-name">全部词库</span>
+              <span class="fill-scope-count">{{ audioAllStats.missing }} 词</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="fill-field">
+          <div class="fill-label">读音来源</div>
+          <div class="fill-methods single">
+            <div class="fill-method active">
+              <b>统一美式发音 · edge-tts</b>
+              <span>与现有单词发音同一音色，生成后缓存为本地 mp3，不引入第二套音源</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="fill-hint">
+          单次最多 500 个单词；同一时间只运行一个读音任务；关闭弹窗不会中断后台任务。
+        </div>
+
+        <div v-if="audioBatchTask" class="fill-gen">
+          <GenerationStatus
+            :status="audioBatchTask.status"
+            :error-code="audioBatchTask.error_code"
+            :error-message="audioBatchTask.error_message"
+            :queue-position="audioBatchTask.queue_position"
+            :progress="audioBatchTask.progress"
+            :result="audioBatchTask.result"
+            type-label="读音"
+            :retry-busy="audioRunning"
+            @retry="runAudioFill"
+          />
+        </div>
+        <div v-if="audioRunning" class="fill-progress">
+          <div class="fill-bar"><i :style="{ width: audioPercent + '%' }"></i></div>
+          <span>{{ audioStatusText }}</span>
+        </div>
+        <div v-else-if="audioResult" class="fill-result">
+          成功 <b>{{ audioResult.filled }}</b> 个，失败 {{ audioResult.failed }} 个
+        </div>
+      </div>
+
+      <template #footer>
+        <div class="dialog-actions">
+          <span class="fill-note">
+            {{ audioCounting
+              ? '统计中…'
+              : audioScope === 'all'
+                ? `全库有 ${audioAllStats.missing} 个单词缺少读音`
+                : `当前筛选下有 ${audioStats.missing} 个单词缺少读音` }}
+          </span>
+          <button class="btn" @click="audioDialog = false">关闭</button>
+          <button v-if="audioRunning" class="btn danger" @click="cancelAudioFill">取消任务</button>
+          <button v-else class="btn primary" :disabled="!audioTarget || audioCounting" @click="runAudioFill">
+            {{ audioBatchTask && !audioTaskFinished ? '重新提交' : '开始补充读音' }}
+          </button>
+        </div>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -767,6 +877,7 @@ import {
   deleteWords,
   getMissingExampleCount,
   getExampleStats,
+  getAudioStats,
   getLocalModelStatus,
   getSources,
   getRootsStats,
@@ -1578,6 +1689,153 @@ const cancelRootsFill = async () => {
   }
 }
 
+/* ---------------- batch audio ---------------- */
+
+const audioDialog = ref(false)
+const audioScope = ref('missing')
+const audioStats = ref({ total: 0, with_audio: 0, missing: 0 })
+const audioAllStats = ref({ total: 0, with_audio: 0, missing: 0 })
+const audioCounting = ref(false)
+const audioRunning = ref(false)
+const audioPercent = ref(0)
+const audioStatusText = ref('')
+const audioResult = ref(null)
+const audioBatchTask = ref(null)
+const settledAudioTasks = new Set()
+const audioTaskFinished = computed(
+  () =>
+    !!audioBatchTask.value &&
+    ['succeeded', 'failed', 'skipped', 'cancelled'].includes(audioBatchTask.value.status)
+)
+const audioTarget = computed(() =>
+  audioScope.value === 'all' ? audioAllStats.value.missing : audioStats.value.missing
+)
+
+const loadAudioStats = async () => {
+  audioCounting.value = true
+  try {
+    const [filtered, all] = await Promise.all([
+      getAudioStats({
+        search: search.value || undefined,
+        sources: sourceQuery(pageSources.value)
+      }),
+      getAudioStats({})
+    ])
+    audioStats.value = filtered.data
+    audioAllStats.value = all.data
+  } catch {
+    audioStats.value = { total: 0, with_audio: 0, missing: 0 }
+    audioAllStats.value = { total: 0, with_audio: 0, missing: 0 }
+  } finally {
+    audioCounting.value = false
+  }
+}
+
+const openAudioDialog = async () => {
+  audioResult.value = null
+  audioPercent.value = 0
+  audioStatusText.value = ''
+  audioScope.value = 'missing'
+  if (audioBatchTask.value && !audioTaskFinished.value) {
+    audioRunning.value = true
+    audioStatusText.value = '后台任务进行中…'
+  } else {
+    audioRunning.value = false
+  }
+  audioDialog.value = true
+  await loadAudioStats()
+}
+
+const onAudioUpdate = (task) => {
+  audioBatchTask.value = task
+  const total = task.progress?.total || audioTarget.value
+  const done = task.progress?.done || 0
+  audioPercent.value = total ? Math.min(100, Math.round((done / total) * 100)) : 0
+  audioStatusText.value = `已处理 ${done} / ${total}`
+  if (!['succeeded', 'failed', 'skipped', 'cancelled'].includes(task.status)) return
+  if (task.id && settledAudioTasks.has(task.id)) return
+  if (task.id) settledAudioTasks.add(task.id)
+
+  audioRunning.value = false
+  const result = task.result || {}
+  if (!result.no_work) {
+    audioResult.value = { filled: result.succeeded || 0, failed: result.failed || 0 }
+  }
+  if (result.no_work) {
+    ElMessage.info('当前范围没有缺少读音的单词')
+  } else if (result.succeeded) {
+    ElMessage.success(`已补充 ${result.succeeded} 个单词的读音`)
+  } else if (task.status !== 'cancelled') {
+    ElMessage.warning(task.error_message || '读音生成失败，请稍后重试')
+  }
+  if (task.status === 'cancelled') ElMessage.info('读音任务已取消')
+  loadAudioStats()
+  load()
+}
+
+const trackAudioTask = (task) => {
+  audioBatchTask.value = task
+  if (!task?.id || audioTaskFinished.value) {
+    onAudioUpdate(task || { status: 'skipped', result: { no_work: true } })
+    return
+  }
+  audioStatusText.value = '已提交，等待生成…'
+  rememberWatcher(
+    task.id,
+    watchGenerationTask(task.id, {
+      maxMs: 30 * 60 * 1000,
+      onUpdate: onAudioUpdate,
+      onFinish: onAudioUpdate,
+      onTimeout: () => {
+        audioRunning.value = false
+        ElMessage.info('任务仍在后台生成，可稍后重新打开查看进度')
+      }
+    })
+  )
+}
+
+const runAudioFill = async () => {
+  if (audioRunning.value) return
+  const target = audioTarget.value
+  if (!target) {
+    ElMessage.info('当前范围没有缺少读音的单词')
+    return
+  }
+  audioRunning.value = true
+  audioResult.value = null
+  audioPercent.value = 0
+  audioStatusText.value = '提交中…'
+  const scope = audioScope.value === 'all' ? 'all' : 'missing'
+  try {
+    const { data } = await createGenerationBatch({
+      type: 'audio',
+      scope,
+      search: scope === 'all' ? '' : search.value || '',
+      sources: scope === 'all' ? [] : [...pageSources.value],
+      limit: Math.min(target, 500),
+      provider: 'auto'
+    })
+    if (data.task?.reused) {
+      ElMessage.info('已有读音任务在进行中，已切换到该任务')
+    }
+    trackAudioTask(data.task)
+  } catch (e) {
+    audioRunning.value = false
+    const detail = e?.response?.data?.detail
+    ElMessage.error(detail || '补充读音失败，请稍后重试')
+  }
+}
+
+const cancelAudioFill = async () => {
+  if (!audioBatchTask.value?.id) return
+  try {
+    await cancelGenerationBatch(audioBatchTask.value.id)
+    audioStatusText.value = '正在取消…'
+  } catch {
+    ElMessage.error('取消失败，请稍后重试')
+  }
+}
+
 /* ---------------- PDF import ---------------- */
 
 const importDialog = ref(false)
@@ -1912,6 +2170,7 @@ const restoreActiveBatches = async () => {
       .sort((a, b) => b.id - a.id)
     const examplesTask = items.find((item) => item.type === 'examples')
     const rootsItem = items.find((item) => item.type === 'roots')
+    const audioItem = items.find((item) => item.type === 'audio')
     if (examplesTask) {
       filling.value = true
       trackFillTask(examplesTask)
@@ -1919,6 +2178,10 @@ const restoreActiveBatches = async () => {
     if (rootsItem) {
       rootsRunning.value = true
       trackRootsTask(rootsItem)
+    }
+    if (audioItem) {
+      audioRunning.value = true
+      trackAudioTask(audioItem)
     }
   } catch {
     // Restoring is best effort; the queue itself is unaffected.
@@ -1974,6 +2237,10 @@ onUnmounted(() => {
   display: flex;
   gap: 10px;
   margin-bottom: 14px;
+}
+
+.toolbar-gen {
+  align-self: center;
 }
 
 .search {
@@ -2172,6 +2439,17 @@ onUnmounted(() => {
   font-size: 13px;
   color: var(--zh);
   margin-top: 2px;
+}
+
+.flags {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 4px;
+}
+
+.flags .roots-status {
+  margin-top: 0;
 }
 
 .roots-status {

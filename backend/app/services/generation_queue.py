@@ -10,6 +10,7 @@ order on both MySQL and SQLite.
 """
 import hashlib
 import json
+import os
 from datetime import timedelta
 
 from sqlalchemy import and_, case, func, or_
@@ -19,7 +20,7 @@ from sqlalchemy.orm import Session
 from .. import config
 from ..models import AppSetting, GenerationTask, Word
 from ..timeutil import now, now_str
-from . import llm_settings
+from . import audio, llm_settings
 from .examples import PROMPT_VERSION as EXAMPLES_VERSION
 from .roots import PROMPT_VERSION as ROOTS_VERSION
 from .word_merge import norm_key
@@ -35,7 +36,12 @@ TERMINAL = (SUCCEEDED, FAILED, SKIPPED, CANCELLED)
 TYPE_INFO = {
     "roots": {"version": ROOTS_VERSION, "timeout": None, "label": "词根"},
     "examples": {"version": EXAMPLES_VERSION, "timeout": None, "label": "例句"},
+    "audio": {"version": "audio-v1", "timeout": None, "label": "读音"},
 }
+
+# 读音批量任务全局单活：所有 audio 父任务共用同一个 active_key，
+# 由唯一索引保证同一时间最多只有一个未完成的读音批次。
+AUDIO_ACTIVE_KEY = "batch|audio|single"
 
 MAX_ATTEMPTS = 2
 BACKOFF_SECONDS = (5, 30)
@@ -65,6 +71,8 @@ def _dumps(value) -> str:
 def task_timeout(task_type: str) -> int:
     if task_type == "roots":
         return config.GENERATION_ROOTS_TIMEOUT
+    if task_type == "audio":
+        return config.GENERATION_AUDIO_TIMEOUT
     return config.GENERATION_EXAMPLES_TIMEOUT
 
 
@@ -73,6 +81,8 @@ def type_concurrency(task_type: str) -> int:
         count = config.GENERATION_TYPE_CONCURRENCY_ROOTS
     elif task_type == "examples":
         count = config.GENERATION_TYPE_CONCURRENCY_EXAMPLES
+    elif task_type == "audio":
+        count = config.GENERATION_TYPE_CONCURRENCY_AUDIO
     else:
         count = 1
     if not config.GENERATION_ALLOW_MULTI:
@@ -106,6 +116,8 @@ def _subject(word: str | None, word_id: int | None) -> tuple[str, str, int | Non
 def _word_has_content(word: Word | None, task_type: str) -> bool:
     if not word:
         return False
+    if task_type == "audio":
+        return audio.has_audio_fast(word.word)
     if task_type == "roots":
         data = _loads(word.roots_data, {}) or {}
         return bool((data or {}).get("parts"))
@@ -113,6 +125,13 @@ def _word_has_content(word: Word | None, task_type: str) -> bool:
 
 
 def _word_result(word: Word, task_type: str) -> dict:
+    if task_type == "audio":
+        path = audio.audio_path(word.word)
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = 0
+        return {"word": word.word, "audio": os.path.basename(path), "bytes": size}
     if task_type == "roots":
         return _loads(word.roots_data, {}) or {}
     return {
@@ -127,6 +146,20 @@ def _active_task(db: Session, cache_key: str) -> GenerationTask | None:
         db.query(GenerationTask)
         .filter(
             GenerationTask.cache_key == cache_key,
+            GenerationTask.status.in_((PENDING, RUNNING)),
+        )
+        .order_by(GenerationTask.id)
+        .first()
+    )
+
+
+def _active_audio_batch(db: Session) -> GenerationTask | None:
+    """读音批次全局单活：任意未完成的 audio 父任务。"""
+    return (
+        db.query(GenerationTask)
+        .filter(
+            GenerationTask.task_type == "audio",
+            GenerationTask.subject_type == "batch",
             GenerationTask.status.in_((PENDING, RUNNING)),
         )
         .order_by(GenerationTask.id)
@@ -237,10 +270,43 @@ def enqueue_single(
     return {"task": task, "reused": False, "instant": False, "result": None}
 
 
+def _resolve_missing_audio(db: Session, payload: dict, limit: int) -> list[Word]:
+    """按筛选范围收集缺少读音音频的单词，分页扫描避免整表加载。"""
+    from .. import crud
+
+    index = audio.audio_index()
+    ids = payload.get("ids") or []
+    if ids:
+        words = crud.words_by_ids(db, ids, limit * 3)
+        return [w for w in words if not audio.has_audio_fast(w.word, index)][:limit]
+
+    search = payload.get("search") or None
+    sources = payload.get("sources") or None
+    letter = payload.get("letter") or None
+    picked: list[Word] = []
+    after_id = 0
+    while len(picked) < limit:
+        page = crud.words_by_filters(db, search, sources, letter, after_id, 1000)
+        if not page:
+            break
+        after_id = page[-1].id
+        for word in page:
+            if audio.has_audio_fast(word.word, index):
+                continue
+            picked.append(word)
+            if len(picked) >= limit:
+                break
+    return picked
+
+
 def _resolve_batch_words(
     db: Session, task_type: str, scope: str, payload: dict, limit: int
 ) -> tuple[list[Word], int]:
     from .. import crud
+
+    if task_type == "audio":
+        # 读音批次只处理缺读音的词；scope=all 与 missing 的区别由外层过滤条件决定。
+        return _resolve_missing_audio(db, payload, limit), 0
 
     ids = payload.get("ids") or []
     search = payload.get("search") or None
@@ -277,6 +343,15 @@ def enqueue_batch(
     if ids:
         scope = "ids"
 
+    is_audio = task_type == "audio"
+    if is_audio:
+        # 全局单活优先：已有读音批次在排队/执行时直接复用，不再新建。
+        active = _active_audio_batch(db)
+        if active:
+            return {"task": active, "reused": True}
+        # 读音只补缺失项，不接受覆盖式重生成。
+        force = False
+
     open_batches = (
         db.query(func.count(GenerationTask.id))
         .filter(
@@ -299,9 +374,10 @@ def enqueue_batch(
         "force": bool(force),
     }
     cache_key = _batch_cache_key(task_type, provider, scope, payload)
-    active = _active_task(db, cache_key)
-    if active:
-        return {"task": active, "reused": True}
+    if not is_audio:
+        active = _active_task(db, cache_key)
+        if active:
+            return {"task": active, "reused": True}
 
     words, skipped_existing = _resolve_batch_words(db, task_type, scope, payload, limit)
     if not force:
@@ -324,7 +400,7 @@ def enqueue_batch(
         subject_id=None,
         subject_key=scope,
         cache_key=cache_key,
-        active_key=cache_key,
+        active_key=AUDIO_ACTIVE_KEY if is_audio else cache_key,
         provider=provider,
         prompt_version=prompt_version(task_type),
         input_json=_dumps(payload),
@@ -345,7 +421,7 @@ def enqueue_batch(
         db.flush()
     except IntegrityError:
         db.rollback()
-        active = _active_task(db, cache_key)
+        active = _active_audio_batch(db) if is_audio else _active_task(db, cache_key)
         if active:
             return {"task": active, "reused": True}
         raise
@@ -927,7 +1003,8 @@ def retry(db: Session, task_id: int, force: bool = False) -> GenerationTask | No
     if task.status not in TERMINAL:
         return task
 
-    active = _active_task(db, task.cache_key)
+    is_audio_batch = task.task_type == "audio" and task.subject_type == "batch"
+    active = _active_audio_batch(db) if is_audio_batch else _active_task(db, task.cache_key)
     if active and active.id != task.id:
         return active
 
@@ -943,7 +1020,7 @@ def retry(db: Session, task_id: int, force: bool = False) -> GenerationTask | No
     task.lease_until = ""
     task.execution_slot = None
     task.cancel_requested = 0
-    task.active_key = task.cache_key
+    task.active_key = AUDIO_ACTIVE_KEY if is_audio_batch else task.cache_key
     task.updated_at = stamp
 
     if task.parent_id:
@@ -951,7 +1028,10 @@ def retry(db: Session, task_id: int, force: bool = False) -> GenerationTask | No
         if parent and parent.status in TERMINAL:
             parent.status = PENDING
             parent.finished_at = ""
-            parent.active_key = parent.cache_key
+            is_audio_parent = (
+                parent.task_type == "audio" and parent.subject_type == "batch"
+            )
+            parent.active_key = AUDIO_ACTIVE_KEY if is_audio_parent else parent.cache_key
             parent.updated_at = stamp
     db.commit()
     db.refresh(task)

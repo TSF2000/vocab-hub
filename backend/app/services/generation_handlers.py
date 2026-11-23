@@ -5,9 +5,10 @@ Model calls happen here, never inside the Web request path. Retries are owned
 by the queue layer, so every handler performs at most one model attempt.
 """
 import json
+import os
 
 from .. import config
-from . import llm_settings
+from . import audio, llm_settings
 from .examples import fetch_example_local_once, fetch_one
 from .model_errors import ModelError
 from .roots import (
@@ -155,6 +156,30 @@ def handle_examples(snapshot: dict, word_row: dict, is_batch: bool) -> dict:
     )
 
 
+def handle_audio(snapshot: dict, word_row: dict) -> dict:
+    """Generate the word's pronunciation mp3 with the shared edge-tts voice."""
+    word = (word_row.get("word") or "").strip()
+    if not word:
+        return _failed("word_missing")
+
+    try:
+        import edge_tts  # noqa: F401
+    except ImportError:
+        return _failed("tts_unavailable", "未安装 edge-tts，无法生成读音", retryable=False)
+
+    if not audio.ensure_word_audio(word):
+        return _failed("tts_failed", "读音合成失败，可重试", retryable=True)
+
+    path = audio.audio_path(word)
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        size = 0
+    return _success(
+        {"word": word, "audio": os.path.basename(path), "bytes": size}
+    )
+
+
 def run_task(snapshot: dict, word_row: dict) -> dict:
     """Dispatch one claimed task. ``word_row`` is a plain dict snapshot."""
     task_type = snapshot.get("task_type")
@@ -163,4 +188,6 @@ def run_task(snapshot: dict, word_row: dict) -> dict:
         return handle_roots(snapshot, word_row)
     if task_type == "examples":
         return handle_examples(snapshot, word_row, is_batch)
+    if task_type == "audio":
+        return handle_audio(snapshot, word_row)
     return _failed("invalid_payload", "未知任务类型", retryable=False)
