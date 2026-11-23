@@ -15,6 +15,7 @@ RETRYABLE_CODES = {
     "http_error",
     "invalid_json",
     "invalid_schema",
+    "truncated",
     "empty_result",
     "lease_expired",
 }
@@ -27,8 +28,10 @@ MESSAGES = {
     "http_error": "模型服务报错，可重试",
     "invalid_json": "模型返回格式异常，可重试",
     "invalid_schema": "模型返回内容不完整，可重试",
+    "truncated": "模型输出被截断，可重试",
     "empty_result": "未生成有效内容，可重试",
     "word_missing": "单词不存在",
+    "builtin_miss": "内置词典未收录，需配置本地模型",
     "lease_expired": "生成中断，已重新排队",
     "cancelled": "已取消",
 }

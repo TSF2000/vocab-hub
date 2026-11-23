@@ -62,11 +62,11 @@ def _failed(error: ModelError | str, message: str = "", retryable: bool = False)
     }
 
 
-def _roots_projection(data: dict, word_row: dict) -> dict:
+def _roots_projection(data: dict, word_row: dict, force: bool = False) -> dict:
     projection = {"roots_data": json.dumps(data, ensure_ascii=False)}
-    if not (word_row.get("roots") or "").strip():
+    if force or not (word_row.get("roots") or "").strip():
         projection["roots"] = roots_to_text(data)
-    if not (word_row.get("kin") or "").strip():
+    if force or not (word_row.get("kin") or "").strip():
         projection["kin"] = kin_to_text(data.get("kin") or [])
     return projection
 
@@ -80,6 +80,14 @@ def _examples_projection(pair: dict, word_row: dict) -> dict:
     return projection
 
 
+def _snapshot_force(snapshot: dict) -> bool:
+    try:
+        payload = json.loads(snapshot.get("input_json") or "{}")
+    except (TypeError, ValueError):
+        payload = {}
+    return bool((payload or {}).get("force"))
+
+
 def handle_roots(snapshot: dict, word_row: dict) -> dict:
     word = (word_row.get("word") or "").strip()
     if not word:
@@ -87,25 +95,31 @@ def handle_roots(snapshot: dict, word_row: dict) -> dict:
     provider = snapshot.get("provider") or "auto"
     if provider not in ("auto", "builtin", "local"):
         provider = "auto"
+    force = _snapshot_force(snapshot)
 
     if provider in ("auto", "builtin"):
         builtin = parse_builtin(word)
         if builtin.get("parts"):
-            return _success(builtin, _roots_projection(builtin, word_row))
+            return _success(builtin, _roots_projection(builtin, word_row, force))
         if provider == "builtin":
-            return _failed("empty_result", "内置词典未命中", retryable=True)
+            return _skipped("builtin_miss")
 
     if not llm_settings.is_configured():
         return _skipped("model_unconfigured")
+    attempts = int(snapshot.get("attempts") or 1)
+    max_attempts = int(snapshot.get("max_attempts") or 1)
+    allow_fallback = attempts >= max_attempts
     try:
         data = fetch_roots_local_strict(
-            word, timeout=config.GENERATION_ROOTS_TIMEOUT
+            word,
+            timeout=config.GENERATION_ROOTS_TIMEOUT,
+            allow_fallback=allow_fallback,
         )
     except ModelError as exc:
         if exc.code == "model_unconfigured":
             return _skipped(exc.code)
         return _failed(exc)
-    return _success(data, _roots_projection(data, word_row))
+    return _success(data, _roots_projection(data, word_row, force))
 
 
 def handle_examples(snapshot: dict, word_row: dict, is_batch: bool) -> dict:

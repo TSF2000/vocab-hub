@@ -161,67 +161,88 @@ def _lmstudio_model_name(base: str | None = None) -> str:
         return _MODEL_CACHE[base]
     ids = _lmstudio_models(base)
     if ids:
-        _MODEL_CACHE[base] = ids[0]
-    return ids[0] if ids else ""
+        preferred = (config.LOCAL_LLM_PREFERRED_MODEL or "").lower()
+        chosen = next(
+            (item for item in ids if preferred and preferred in item.lower()),
+            ids[0],
+        )
+        _MODEL_CACHE[base] = chosen
+        return chosen
+    return ""
+
+
+def _strip_fence(text: str) -> str:
+    cleaned = re.sub(r"^```[a-zA-Z]*\s*", "", (text or "").strip())
+    return re.sub(r"```\s*$", "", cleaned).strip()
+
+
+def _balanced_objects(text: str):
+    """Yield every balanced ``{...}`` slice, ignoring braces inside strings."""
+    for start, char in enumerate(text):
+        if char != "{":
+            continue
+        depth = 0
+        in_string = False
+        escaped = False
+        for index in range(start, len(text)):
+            current = text[index]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif current == "\\":
+                    escaped = True
+                elif current == '"':
+                    in_string = False
+                continue
+            if current == '"':
+                in_string = True
+            elif current == "{":
+                depth += 1
+            elif current == "}":
+                depth -= 1
+                if depth == 0:
+                    yield text[start : index + 1]
+                    break
+
+
+def _loads_loose(candidate: str) -> dict:
+    attempts = [candidate]
+    # Trailing commas are the most common near-miss.
+    attempts.append(re.sub(r",\s*([}\]])", r"\1", candidate))
+    # Some models emit an empty extra member, e.g. {"meaning":"x",""}.
+    attempts.append(re.sub(r',\s*""\s*(?=[}\]])', "", candidate))
+    attempts.append(
+        re.sub(r',\s*""\s*(?=[}\]])', "", re.sub(r",\s*([}\]])", r"\1", candidate))
+    )
+    # A duplicated ``],`` before another object (models occasionally close the
+    # array too early and then append one more element).
+    attempts.append(re.sub(r",\s*\]\s*,\s*(?=\s*\{)", ",", candidate))
+    attempts.append(re.sub(r"\],\s*(?=\s*\{)", ",", attempts[-1]))
+    for text in attempts:
+        try:
+            obj = json.loads(text)
+        except Exception:  # noqa: BLE001 - try the next repair
+            continue
+        if isinstance(obj, dict):
+            return obj
+    return {}
 
 
 def _extract_json(text: str) -> dict:
-    if not text:
+    """Best-effort JSON object extraction.
+
+    Handles code fences, leading/trailing prose, multiple objects, trailing
+    commas and the "closed the array too early" shape some local models emit.
+    """
+    cleaned = _strip_fence(text)
+    if not cleaned:
         return {}
-    cleaned = re.sub(r"^```[a-zA-Z]*\s*", "", text.strip())
-    cleaned = re.sub(r"```$", "", cleaned).strip()
+    for candidate in _balanced_objects(cleaned):
+        obj = _loads_loose(candidate)
+        if obj:
+            return obj
     start, end = cleaned.find("{"), cleaned.rfind("}")
     if start < 0 or end <= start:
         return {}
-    try:
-        obj = json.loads(cleaned[start : end + 1])
-    except Exception:  # noqa: BLE001 - malformed JSON
-        return {}
-    return obj if isinstance(obj, dict) else {}
+    return _loads_loose(cleaned[start : end + 1])
 
-
-def fetch_roots_kin_local(word: str) -> dict:
-    """Generate roots (词根词缀) and kin (同族词) via the local LM Studio model.
-
-    Returns {"roots": "", "kin": ""} on any failure.
-    """
-    base = llm_settings.base_url()
-    model = _lmstudio_model_name(base)
-    if not model:
-        return {"roots": "", "kin": ""}
-    prompt = (
-        f'Word: "{word}"\n'
-        "Analyse this English word:\n"
-        "1. roots: its word roots and affixes, e.g. 'intestin-（肠）+ -al'\n"
-        "2. kin: 2-3 related words in the same word family, comma-separated, "
-        "e.g. 'intestinal, intestines'\n"
-        'Reply with JSON only: {"roots": "...", "kin": "..."}'
-    )
-    payload = {
-        "model": model,
-        "messages": [
-            {
-                "role": "system",
-                "content": "You are an etymology dictionary. Reply with JSON only.",
-            },
-            {"role": "user", "content": prompt},
-        ],
-        "temperature": 0.5,
-        "max_tokens": 400,
-        "stream": False,
-    }
-    try:
-        data = _http_json(
-            f"{base}/chat/completions",
-            payload,
-            timeout=config.LOCAL_LLM_TIMEOUT,
-        )
-    except Exception:  # noqa: BLE001 - server down / timeout
-        return {"roots": "", "kin": ""}
-    choices = (data or {}).get("choices") or []
-    content = ((choices[0] or {}).get("message") or {}).get("content") if choices else ""
-    obj = _extract_json(str(content or ""))
-    return {
-        "roots": str(obj.get("roots") or "").strip(),
-        "kin": str(obj.get("kin") or "").strip(),
-    }

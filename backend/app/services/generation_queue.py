@@ -45,6 +45,11 @@ AUDIO_ACTIVE_KEY = "batch|audio|single"
 
 MAX_ATTEMPTS = 2
 BACKOFF_SECONDS = (5, 30)
+# Only infrastructure failures trip the per-type circuit. A single word with a
+# malformed answer must not pause every other generation task for two minutes.
+CIRCUIT_CODES = {"timeout", "unreachable", "model_unavailable", "http_error"}
+# Format-only failures are cheap to retry; do not make the user wait 5 seconds.
+FORMAT_CODES = {"invalid_json", "invalid_schema", "truncated", "empty_result"}
 
 
 def _stamp(dt) -> str:
@@ -120,7 +125,7 @@ def _word_has_content(word: Word | None, task_type: str) -> bool:
         return audio.has_audio_fast(word.word)
     if task_type == "roots":
         data = _loads(word.roots_data, {}) or {}
-        return bool((data or {}).get("parts"))
+        return bool((data or {}).get("parts")) or (data or {}).get("decomposable") is False
     return bool((word.example_en or "").strip())
 
 
@@ -619,6 +624,8 @@ def claim_one(
         "input_json": candidate.input_json,
         "parent_id": candidate.parent_id,
         "cache_key": candidate.cache_key,
+        "attempts": int(candidate.attempts or 0) + 1,
+        "max_attempts": int(candidate.max_attempts or MAX_ATTEMPTS),
     }
     lease = _shift(task_timeout(task_type) + config.GENERATION_LEASE_GRACE)
     snap = llm_settings.snapshot()
@@ -789,7 +796,10 @@ def fail_or_retry(
     stamp = now_str()
     attempts = int(task.attempts or 0)
     if retryable and attempts < int(task.max_attempts or MAX_ATTEMPTS):
-        backoff = BACKOFF_SECONDS[min(attempts - 1, len(BACKOFF_SECONDS) - 1)]
+        if error_code in FORMAT_CODES:
+            backoff = 2
+        else:
+            backoff = BACKOFF_SECONDS[min(attempts - 1, len(BACKOFF_SECONDS) - 1)]
         status = PENDING
         values = {
             GenerationTask.status: PENDING,
@@ -828,7 +838,7 @@ def fail_or_retry(
         db.rollback()
         return "lost"
 
-    if retryable:
+    if retryable and error_code in CIRCUIT_CODES:
         _circuit_fail(db, task.task_type)
     parent_id = task.parent_id
     db.commit()

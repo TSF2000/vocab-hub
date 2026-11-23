@@ -84,11 +84,26 @@ class GenerationExecutor:
                 thread.start()
                 self._threads.append(thread)
 
+        self._start_warmup()
+
         for target in (self._heartbeat_loop, self._reclaim_loop):
             thread = threading.Thread(target=target, name=target.__name__, daemon=True)
             thread.start()
             self._threads.append(thread)
         print(f"[generation] 执行器已启动：{self.worker_id}")
+
+    def _start_warmup(self) -> None:
+        """Load the local model in the background; failures are harmless."""
+
+        def run() -> None:
+            try:
+                from .roots import warmup_model
+
+                warmup_model()
+            except Exception as exc:  # noqa: BLE001 - warmup must never break startup
+                print(f"[generation] 模型预热失败（不影响生成）：{exc}")
+
+        threading.Thread(target=run, name="generation-warmup", daemon=True).start()
 
     def stop(self) -> None:
         self._stop.set()
@@ -100,17 +115,32 @@ class GenerationExecutor:
     # ------------------------------------------------------------ internals
 
     def _work_loop(self, task_type: str) -> None:
+        error_streak = 0
         while not self._stop.is_set():
             snapshot = None
+            claim_error = None
             db = SessionLocal()
             try:
                 snapshot = generation_queue.claim_one(
                     db, task_type, self.worker_id, self._last_parent.get(task_type)
                 )
             except Exception as exc:  # noqa: BLE001 - a bad loop must not kill the thread
-                print(f"[generation] 领取 {task_type} 任务失败：{exc}")
+                claim_error = exc
             finally:
                 db.close()
+
+            if claim_error is not None:
+                error_streak += 1
+                # Log the first failure and then once every 20 attempts (~10 min at
+                # the capped backoff) instead of flooding the log every 0.5 s.
+                if error_streak == 1 or error_streak % 20 == 0:
+                    print(
+                        f"[generation] 领取 {task_type} 任务失败"
+                        f"（第 {error_streak} 次）：{claim_error}"
+                    )
+                self._stop.wait(min(30.0, 0.5 * (2 ** min(error_streak, 6))))
+                continue
+            error_streak = 0
 
             if not snapshot:
                 self._stop.wait(0.5)

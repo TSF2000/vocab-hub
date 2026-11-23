@@ -38,7 +38,7 @@ from ..services.audio import (
 )
 from ..services.dictionary import fetch_dictionary
 from ..services.examples import fetch_examples, fetch_one, local_model_status
-from ..services.roots import generate_roots, kin_to_text, roots_to_text
+from ..services.roots import generate_roots, kin_to_text, roots_has_content, roots_to_text
 from ..services import generation_queue
 
 router = APIRouter(prefix="/api/words", tags=["words"])
@@ -220,7 +220,7 @@ def fill_roots(
         except Exception:  # noqa: BLE001 - a single bad word must not break the batch
             failed += 1
             continue
-        if not data.get("parts"):
+        if not roots_has_content(data):
             failed += 1
             continue
         word.roots_data = json.dumps(data, ensure_ascii=False)
@@ -334,7 +334,7 @@ def lookup_word(
                 if field == "examples" and data.get("en"):
                     result["example_en"] = data["en"]
                     result["example_zh"] = data.get("zh", "")
-                elif field == "roots" and data.get("parts"):
+                elif field == "roots" and (data.get("parts") or data.get("decomposable") is False):
                     result["roots"] = roots_to_text(data)
                     result["kin"] = kin_to_text(data.get("kin") or []) or info["kin"]
             result["tasks"].append(entry)

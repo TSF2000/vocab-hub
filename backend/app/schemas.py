@@ -31,6 +31,7 @@ class RootsData(BaseModel):
     explanation: str = ""
     kin: list[str] = []
     source: str = ""
+    decomposable: bool | None = None
 
 
 def _parse_roots_data(v: Any) -> dict:
