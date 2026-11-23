@@ -22,6 +22,9 @@ backend/data/files/*
 !backend/data/files/*.pdf
 backend/audio/
 
+# Runtime logs
+backend/logs/
+
 # IDE and local test artifacts
 .idea/
 .screenshots/
